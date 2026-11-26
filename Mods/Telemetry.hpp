@@ -13,7 +13,7 @@ struct __declspec(uuid("D2A64C35-4146-422F-81D9-41AEBB2FA917")) Telemetry {
     float history[40]{};
     int count = 0, next = 0, mode = 0, pad = 0;
     uint32_t width = 0, height = 0;
-    int hud[2]{};
+    int render[2]{}, hud[2]{}, sceneWidth = 0, sceneHeight = 0;
     bool pinned = true, provider = false, wide = true, effects = false;
     bool pc = false, prompts = false, shader = false, titleRead = false;
     const char *health = "Waiting for first sample";
@@ -66,13 +66,25 @@ static void sample(effect_runtime *runtime, Telemetry &t) {
     t.titleRead=t.mode && title_value(image,0x6c32270,&t.aspect,sizeof(t.aspect)) &&
         title_value(image,0x92d7924,t.hud,sizeof(t.hud)) &&
         std::isfinite(t.aspect) && t.aspect>0 && t.hud[0]>0 && t.hud[1]>0;
-    const bool mismatch=t.titleRead && std::abs(t.aspect-(t.wide?3440.0f/1440:16.0f/9))>0.001f;
+    if (!t.titleRead || !title_value(image,0x99fecf8,t.render,sizeof(t.render)))
+        t.render[0] = t.render[1] = 0;
+    const int desired = display_mode(runtime);
+    t.sceneWidth = static_cast<int>(reinterpret_cast<uintptr_t>(GetPropW(hwnd,L"CoolFox.SceneW.1")));
+    t.sceneHeight = static_cast<int>(reinterpret_cast<uintptr_t>(GetPropW(hwnd,L"CoolFox.SceneH.1")));
+    RECT client{};
+    const float wideAspect = GetClientRect(hwnd, &client) && client.bottom > 0 ?
+        static_cast<float>(client.right) / client.bottom : 3440.0f/1440;
+    const bool mismatch=t.titleRead && std::abs(t.aspect-(t.wide?wideAspect:16.0f/9))>0.001f;
     t.faults=0;
     if (!t.provider) t.faults |= 1;
     if (!t.mode) t.faults |= 2;
-    if (t.mode && t.mode!=(t.wide?2:1)) t.faults |= 4;
-    if (t.mode && t.wide && (t.width!=3440 || t.height!=1440)) t.faults |= 8;
-    if (mismatch || (t.titleRead && (t.hud[0]!=2560 || t.hud[1]!=1440))) t.faults |= 16;
+    if (t.mode && t.mode!=desired) t.faults |= 4;
+    // New adapters present at the native panel size while scaling only the scene.
+    const bool panelHud = GetPropW(hwnd,L"CoolFox.PanelHud.1") != nullptr;
+    const DisplaySize expectedOutput = panelHud ? sizes[2] : sizes[desired];
+    if (t.mode && t.wide && (t.width!=static_cast<unsigned>(expectedOutput.width) ||
+        t.height!=static_cast<unsigned>(expectedOutput.height))) t.faults |= 8;
+    if (mismatch || (t.titleRead && t.hud[0]*9 != t.hud[1]*16)) t.faults |= 16;
     if (t.provider && t.pc && !t.prompts) t.faults |= 32;
     const int expectedPad=4;
     if (t.provider && t.pad!=3 && t.pad!=(t.pc ? expectedPad : 0)) t.faults |= 64;
@@ -101,9 +113,11 @@ static void diagnostics(effect_runtime *runtime) {
         ImGui::PlotLines("##framehistory",t->history,t->count,t->count==40?t->next:0,nullptr,0,FLT_MAX,ImVec2(-1,ImGui::GetFontSize()*2.4f));
     }
     ImGui::Text("Output  %u x %u    |    Camera request  %s",t->width,t->height,t->wide?"Ultrawide":"Standard");
+    if (t->render[0] > 0 && t->render[1] > 0)
+        ImGui::Text("Internal render  %d x %d",t->render[0],t->render[1]);
     if(t->titleRead) ImGui::Text("Title camera  %.4f    |    HUD  %d x %d",t->aspect,t->hud[0],t->hud[1]);
     else ImGui::TextDisabled("Native camera and HUD readback unavailable");
-    ImGui::Text("Host camera  %s    |    Input  %s",t->mode==2?"Ultrawide":t->mode==1?"Standard":"Unavailable",
+    ImGui::Text("Host camera  %s    |    Input  %s",t->mode>=2?"Ultrawide":t->mode==1?"Standard":"Unavailable",
         !t->provider?"Unavailable":t->pad==3?"Paused for overlay":t->pad==4?context_name(reinterpret_cast<uintptr_t>(GetPropW(window(runtime),L"CoolFox.ActiveContext.1"))):"Stock");
     if(GetPropW(window(runtime),L"CoolFox.NativePrompts.1")) ImGui::Text("Title prompts  %s",t->prompts?"Active":t->pc?"Waiting":"Off");
     else ImGui::Text("Prompt shader  %s",!t->shader?"Missing":t->prompts?"Active":!t->effects?"Global effects off":"Off");

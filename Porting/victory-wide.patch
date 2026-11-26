@@ -49,7 +49,7 @@ index 67069044766644a7ca2e1408d2e6e1ca7cdfdce0..c876b1c67683db7d5ef06c5ea4b23c7d
      println!(
          "mapped at      {:#x} (preferred {:#x})",
 diff --git a/crates/victory-gpu/src/compose.rs b/crates/victory-gpu/src/compose.rs
-index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820dcea5aa5 100644
+index dfcf50bd88d8144c8388281d81aa34cadedda2bd..aa2b934ed059cd8cf9a27c1002a63e625262a608 100644
 --- a/crates/victory-gpu/src/compose.rs
 +++ b/crates/victory-gpu/src/compose.rs
 @@ -11,9 +11,10 @@ use windows::core::{PCSTR, s};
@@ -57,14 +57,14 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
  
  const SOURCE: &str = r#"
 -#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=1, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
++#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=2, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
  Texture2D<float4> scene : register(t0);
  Texture2D<float4> over : register(t1);
-+cbuffer Presentation : register(b0) { uint displayMode; };
++cbuffer Presentation : register(b0) { uint displayMode; float hudScale; };
  SamplerState smooth_ : register(s0);
  struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
  [RootSignature(RS)]
-@@ -23,10 +24,92 @@ V vs(uint id : SV_VertexID) {
+@@ -23,10 +24,102 @@ V vs(uint id : SV_VertexID) {
      v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
      return v;
  }
@@ -81,6 +81,7 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
  float4 ps(V v) : SV_Target {
 +    // Isolated recorder sessions may inspect both inputs from the same frame.
 +    // Left is the scene, right is the premultiplied HUD over a checkerboard.
++    if (displayMode == 4) return float4(scene.SampleLevel(smooth_,v.uv,0).rgb,1);
 +    if (displayMode == 3) {
 +        float2 uv = float2(frac(v.uv.x * 2), v.uv.y);
 +        if (v.uv.x < 0.5) return float4(scene.SampleLevel(smooth_,uv,0).rgb,1);
@@ -93,7 +94,7 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
 +    float2 ui = v.uv;
 +    if (displayMode != 0) {
 +        // Source texels and destination pixels have the same physical height.
-+        ui.x = (ui.x - 0.5) * (3440.0 / 2560.0) + 0.5;
++        ui.x = (ui.x - 0.5) * hudScale + 0.5;
 +        bool outside = ui.x < 0 || ui.x > 1;
 +        if (displayMode == 1 && outside) return float4(0,0,0,1);
 +        // Only visit the background treatment in the two margins and a
@@ -104,7 +105,11 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
 +        // flat backdrop behind the logo and Skip prompt, including the
 +        // wings where the animated scene would otherwise leak through.
 +        bool cardRail = min(ui.y,1-ui.y) < 80.0/1440.0;
-+        if (displayMode == 2 && (outside || cardRail)) {
++        // The video decoder can leave a colored border at the edge of an
++        // otherwise flat card. Read a few pixels inside the authored edge;
++        // preserve foregrounds and all non-card footage.
++        bool cardEdge = inset < 12;
++        if (displayMode == 2 && (cardEdge || cardRail)) {
 +            float4 topLeft = over.SampleLevel(smooth_,float2(0.012,0.085),0);
 +            float4 topRight = over.SampleLevel(smooth_,float2(0.988,0.085),0);
 +            float4 bottomLeft = over.SampleLevel(smooth_,float2(0.012,0.915),0);
@@ -114,6 +119,11 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
 +            if (matches >= 3) {
 +                float3 backdrop = cardBackground(topLeft) ? topLeft.rgb : topRight.rgb;
 +                if (outside) return float4(backdrop,1);
++                if (cardEdge) {
++                    float2 inside = float2(clamp(ui.x,0.008,0.992),ui.y);
++                    if (cardBackground(over.SampleLevel(smooth_,inside,0)))
++                        return float4(backdrop,1);
++                }
 +                float4 rail = over.SampleLevel(smooth_,ui,0);
 +                // White/colored foreground elements stay in position.
 +                if (all(rail.rgb < 0.012)) return float4(backdrop,1);
@@ -158,39 +168,49 @@ index dfcf50bd88d8144c8388281d81aa34cadedda2bd..37f569c871cbbd689034081885d87820
      return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
  }
  "#;
-@@ -124,6 +207,7 @@ impl Composer {
+@@ -124,6 +217,8 @@ impl Composer {
          planes: [(&ID3D12Resource, DXGI_FORMAT); 2],
          back: &ID3D12Resource,
          (width, height): (u32, u32),
 +        display_mode: u32,
++        hud_scale: f32,
      ) -> windows::core::Result<()> {
          while self.views.len() <= slot {
              let heap = unsafe {
-@@ -169,6 +253,7 @@ impl Composer {
+@@ -169,6 +264,8 @@ impl Composer {
              list.SetGraphicsRootSignature(&self.root);
              list.SetPipelineState(&self.pso);
              list.SetGraphicsRootDescriptorTable(0, gpu);
 +            list.SetGraphicsRoot32BitConstant(1, display_mode, 0);
++            list.SetGraphicsRoot32BitConstant(1, hud_scale.to_bits(), 1);
              list.IASetPrimitiveTopology(
                  windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
              );
-@@ -293,6 +378,7 @@ mod tests {
+@@ -293,6 +390,8 @@ mod tests {
                      [(&base, format), (&overlay, format)],
                      &output,
                      (3, 1),
 +                    0,
++                    1.0,
                  )
                  .unwrap();
              cmds.ResourceBarrier(&[crate::host::transition(
 diff --git a/crates/victory-gpu/src/dxgi.rs b/crates/victory-gpu/src/dxgi.rs
-index 5dfb2180f05e5a1f404146c8b017945428bc1687..47bdb3c58377effbee677300ebc96835a95173ae 100644
+index 5dfb2180f05e5a1f404146c8b017945428bc1687..9c3101c72399bd0947ba1f5deceffd2c26c0d58d 100644
 --- a/crates/victory-gpu/src/dxgi.rs
 +++ b/crates/victory-gpu/src/dxgi.rs
-@@ -232,8 +232,14 @@ const _: () = assert!(size_of::<Mode>() == 32);
+@@ -232,8 +232,21 @@ const _: () = assert!(size_of::<Mode>() == 32);
  /// Series X on a 1080p set lists a 1080p mode), else 3840x2160.
  /// shortcut: not yet the host display's own size by default; make it so
  /// once a title is seen to render for the mode it is given.
 +static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
++
++#[cfg(windows)]
++pub fn handle_window_transition(hwnd: usize, message: u32) -> bool {
++    if message < 0xc000 || message != crate::host::window_message() { return false; }
++    crate::host::switch_window(hwnd);
++    true
++}
 +
 +/// Selected by the validated title profile before the first graphics query.
 +pub fn set_ultrawide_display() {
@@ -203,31 +223,229 @@ index 5dfb2180f05e5a1f404146c8b017945428bc1687..47bdb3c58377effbee677300ebc96835
          let asked = std::env::var("VICTORY_DISPLAY_MODE").ok().and_then(|v| {
              let (w, h) = v.trim().split_once(['x', 'X'])?;
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index d1088cc60909560a04059c07c93d24214a8cb220..fbfffe026cc6e6233763b2e466fca70ea2c02196 100644
+index d1088cc60909560a04059c07c93d24214a8cb220..e517d6ebc31f0e8482dd4bd3981168caefe562c9 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
-@@ -9118,6 +9118,13 @@ impl Host {
+@@ -8641,6 +8641,12 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+ const BUFFERS: u32 = 2;
+ 
+ struct Presenter {
++    window_transition: bool,
++    window_poll: Option<std::time::Instant>,
++    last_attempt: Option<(usize,bool)>,
++    exclusive: bool,
++    resize_pending: bool,
++    last_sizes: Option<(u32,u32,u32,u32,u32,u32)>,
+     swap_chain: IDXGISwapChain3,
+     width: u32,
+     height: u32,
+@@ -8657,6 +8663,78 @@ struct Presenter {
+     panel: panel::Panel,
+ }
+ 
++// A DXGI transition can send synchronous window messages. Run it on the
++// owning UI thread, between presents, with no renderer mutex held.
++static WINDOW_SWITCH: Mutex<Option<(usize, IDXGISwapChain3, bool)>> = Mutex::new(None);
++pub(crate) fn window_message() -> u32 {
++    static ID: OnceLock<u32> = OnceLock::new();
++    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("CoolFox.WindowTransition.1")) })
++}
++pub(crate) fn switch_window(raw: usize) {
++    let task = {
++        let mut slot = WINDOW_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
++        if slot.as_ref().is_none_or(|(owner,_,_)| *owner != raw) { return; }
++        slot.take()
++    };
++    if let Some((_,chain,exclusive)) = task {
++        let hwnd = HWND(raw as _);
++        unsafe {
++            let result = chain.SetFullscreenState(exclusive,None);
++            let mut actual = windows::core::BOOL::default();
++            let queried = chain.GetFullscreenState(Some(&mut actual),None);
++            let status = if result.is_err() || queried.is_err() || actual.as_bool() != exclusive {
++                tracing::warn!(?result,?queried,exclusive,"DXGI window transition declined");
++                3
++            } else if exclusive { 2 } else { 1 };
++            let _ = SetPropW(hwnd,w!("CoolFox.WindowComplete.1"),Some(HANDLE(status as usize as _)));
++        }
++    }
++}
++
++impl Presenter {
++    unsafe fn window_ready(&mut self) -> bool {
++        unsafe {
++            if self.window_transition {
++                let completed = GetPropW(self.hwnd,w!("CoolFox.WindowComplete.1"));
++                if completed.is_invalid() { return false; }
++                let _ = RemovePropW(self.hwnd,w!("CoolFox.WindowComplete.1"));
++                let _ = SetPropW(self.hwnd,w!("CoolFox.WindowApplied.1"),Some(completed));
++                self.window_transition = false;
++                self.resize_pending = true;
++                self.exclusive = completed.0 as usize == 2;
++            }
++            let now = std::time::Instant::now();
++            if self.window_poll.is_some_and(|time| now.duration_since(time).as_millis() < 250) { return true; }
++            self.window_poll = Some(now);
++            let request = GetPropW(self.hwnd,w!("CoolFox.WindowWanted.1")).0 as usize;
++            if !(1..=2).contains(&request) { return true; }
++            let active = GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool();
++            let key = (request,active);
++            let mut actual = windows::core::BOOL::default();
++            if self.swap_chain.GetFullscreenState(Some(&mut actual),None).is_err() { return true; }
++            let exclusive = actual.as_bool();
++            if self.last_attempt != Some(key) || exclusive != self.exclusive {
++                self.last_attempt = Some(key);
++                self.resize_pending |= exclusive != self.exclusive;
++                self.exclusive = exclusive;
++                if exclusive != (request == 2) && (request == 1 || active) {
++                    settle_now(WHY_SYNC);
++                    let mut slot = WINDOW_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
++                    *slot = Some((self.hwnd.0 as usize,self.swap_chain.clone(),request == 2));
++                    if PostMessageW(Some(self.hwnd),window_message(),WPARAM(0),LPARAM(0)).is_ok() {
++                        self.window_transition = true;
++                        return false;
++                    }
++                    *slot = None;
++                }
++                let status = if exclusive { 2usize } else { 1 };
++                let _ = SetPropW(self.hwnd,w!("CoolFox.WindowApplied.1"),Some(HANDLE(status as _)));
++            }
++            true
++        }
++    }
++}
++
+ /// The frame rate, shown in the window's caption every second and logged
+ /// every few seconds.
+ struct Meter {
+@@ -9024,17 +9102,28 @@ impl Host {
+         }
+         let state_u32 = state;
+         let p = presenter.as_mut()?;
++        let native_profile = matches!((width,height),(3440,1440)|(2560,1080)|(1920,810)) &&
++            !unsafe { GetPropW(p.hwnd,w!("CoolFox.DisplayModes.1")) }.is_invalid();
++        if native_profile && !unsafe { p.window_ready() } { return None; }
++        let mode=if native_profile { unsafe { GetPropW(p.hwnd,w!("CoolFox.CameraMode.1")) }.0 as usize } else { 0 };
++        let (width,height)=match mode { 1..=4 => (3440,1440), _=>(width,height) };
++        let scaled_base=planes.is_none() && (width as u64,height)!=(desc.Width,desc.Height);
++        let planes=if scaled_base {
++            let format=crate::compose::view(&desc)?;
++            Some((texture,D3D12_RESOURCE_STATES(state as i32),format,format))
++        } else { planes };
+         if planes.is_some() && p.composer.is_none() {
+             match crate::compose::Composer::new(self, format) {
+                 Ok(c) => p.composer = Some(c),
+                 Err(e) => {
+                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
++                    if scaled_base { return None; }
+                     drop(presenter);
+                     return self.present_planes(texture, state_u32, None, frame);
+                 }
+             }
+         }
+-        if (p.width, p.height, p.format) != (width, height, format) {
++        if p.resize_pending || (p.width, p.height, p.format) != (width, height, format) {
+             // Presents sent ahead hold back buffers until they have run.
+             settle_now(WHY_SYNC);
+             // SAFETY: no back buffer is held; every submission was waited for.
+@@ -9047,6 +9136,7 @@ impl Host {
+                     if p.format != format {
+                         p.composer = None;
+                     }
++                    p.resize_pending = false;
+                     (p.width, p.height, p.format) = (width, height, format);
+                     tracing::info!(
+                         width,
+@@ -9068,6 +9158,7 @@ impl Host {
+                 Ok(c) => p.composer = Some(c),
+                 Err(e) => {
+                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
++                    if scaled_base { return None; }
+                     drop(presenter);
+                     return self.present_planes(texture, state_u32, None, frame);
+                 }
+@@ -9112,12 +9203,23 @@ impl Host {
+                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                     }
+-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
++                    if !scaled_base && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                     }
                      pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
                      list.ResourceBarrier(&pre);
                      let compose_slot = slot.map_or(0, |i| i + 1);
-+                    let display_mode = if (width, height) == (3440, 1440)
++                    let display_mode = if scaled_base { 4 } else if matches!((width,height),(3440,1440)|(2560,1080)|(1920,810))
 +                        && !GetPropW(p.hwnd, w!("CoolFox.NativeWide.1")).is_invalid() {
 +                        static INSPECT: OnceLock<bool> = OnceLock::new();
 +                        if *INSPECT.get_or_init(|| std::env::var("COOLFOX_INSPECT_PLANES").as_deref() == Ok("1"))
 +                            && !GetPropW(p.hwnd, w!("CoolFox.InspectPlanes.1")).is_invalid() { 3 }
 +                        else if GetPropW(p.hwnd, w!("CoolFox.StandardView.1")).is_invalid() { 2 } else { 1 }
 +                    } else { 0 };
++                    let mut client=windows::Win32::Foundation::RECT::default();
++                    let hud_scale=if native_profile && GetClientRect(p.hwnd,&mut client).is_ok() && client.bottom>0 {
++                        client.right as f32/client.bottom as f32/(16.0/9.0)
++                    } else {3440.0/2560.0};
                      if let Err(err) = composer.record(
                          self,
                          compose_slot,
-@@ -9125,6 +9132,7 @@ impl Host {
+@@ -9125,8 +9227,11 @@ impl Host {
                          [(texture, base_fmt), (over, over_fmt)],
                          &back,
                          (width, height),
 +                        display_mode,
++                        hud_scale,
                      ) {
                          copy.close();
++                        if scaled_base { return None; }
                          drop(back);
+                         drop(presenter);
+                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
+@@ -9143,11 +9248,22 @@ impl Host {
+                             "display output: compositing two planes (overlay active)"
+                         );
+                     }
++                    if native_profile && !scaled_base {
++                        let dims=(desc.Width as u32,desc.Height,over.GetDesc().Width as u32,over.GetDesc().Height,width,height);
++                        if p.last_sizes != Some(dims) {
++                            p.last_sizes=Some(dims);
++                            for (name,value) in [(w!("CoolFox.SceneW.1"),dims.0),(w!("CoolFox.SceneH.1"),dims.1),
++                                (w!("CoolFox.HudW.1"),dims.2),(w!("CoolFox.HudH.1"),dims.3),
++                                (w!("CoolFox.OutputW.1"),width),(w!("CoolFox.OutputH.1"),height)] {
++                                let _=SetPropW(p.hwnd,name,Some(windows::Win32::Foundation::HANDLE(value as usize as _)));
++                            }
++                        }
++                    }
+                     let mut post = Vec::with_capacity(3);
+                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
+                     }
+-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
++                    if !scaled_base && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
+                     }
+                     post.push(transition(
+@@ -9293,6 +9409,7 @@ impl Host {
+                 },
+                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                 BufferCount: BUFFERS,
++                Scaling: DXGI_SCALING_STRETCH,
+                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                 ..Default::default()
+             };
+@@ -9304,6 +9421,12 @@ impl Host {
+             tracing::info!(width, height, format = format.0, "presenting to a window");
+             self.log_video_memory("right after the swap chain is made");
+             Ok(Presenter {
++                window_transition: false,
++                window_poll: None,
++                last_attempt: None,
++                exclusive: false,
++                resize_pending: false,
++                last_sizes: None,
+                 swap_chain,
+                 width,
+                 height,
 diff --git a/crates/victory-gpu/src/pipeline.rs b/crates/victory-gpu/src/pipeline.rs
 index aedc396d49a24d323a0f4113d00d3e31ff92994d..7a41827a8bc273dd8e8f40b09a0628ee04ba9a41 100644
 --- a/crates/victory-gpu/src/pipeline.rs
@@ -444,10 +662,10 @@ index d8e705636f1c61b68b7556745647a6b4e6af409f..44c788f747d83d18b904ed33c03b3a28
              if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                  return None;
 diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
-index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd2309bf4e9c 100644
+index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..007945d46c364bba39c33a19336b02fcf6e9ba5e 100644
 --- a/crates/victory-hle/src/modules/lifecycle.rs
 +++ b/crates/victory-hle/src/modules/lifecycle.rs
-@@ -96,6 +96,143 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration:
+@@ -96,6 +96,178 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration:
  /// The window procedure a title window had before ours.
  const TITLE_PROC: PCWSTR = w!("victory.wndproc");
  
@@ -457,6 +675,41 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
 +// multiplied by this scalar. The 2-D plane has its own dimensions.
 +const CAMERA_ASPECT: usize = 0x6c32270;
 +const WIDE_ASPECT: f32 = 3440.0 / 1440.0;
++// ReShade stores this choice before the title creates its render targets.
++fn startup_display_mode() -> usize {
++    static MODE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| {
++        let ini = std::env::current_exe().ok().and_then(|path|
++            std::fs::read_to_string(path.parent()?.join("ReShade.ini")).ok()).unwrap_or_default();
++        let mut display = false;
++        let mut wide = true;
++        let mut mode = 2;
++        for line in ini.trim_start_matches('\u{feff}').lines().map(str::trim) {
++            if line.starts_with('[') {
++                display = line == "[CoolFoxDisplay]";
++            } else if display && let Some((key, value)) = line.split_once('=') {
++                match key.trim() {
++                    "Ultrawide" => wide = matches!(value.trim(), "1" | "true"),
++                    "ResolutionHeight" => mode = match value.trim() { "1080" => 3, "810" => 4, _ => 2 },
++                    _ => {}
++                }
++            }
++        }
++        if wide { mode } else { 1 }
++    })
++}
++fn plane_sizes(mode: usize) -> ([u32;2],[u32;2],u32) {
++    let scene: [u32; 2] = match mode {
++        3 => [2560, 1080],
++        4 => [1920, 810],
++        _ => [3440, 1440],
++    };
++    let hud = [2560, 1440];
++    // Each plane is double-buffered RGBA8 in 128x128 tiles. Round up
++    // to whole MiB after summing both planes, as the guest pool requires.
++    let tiles = |[w, h]: [u32; 2]| w.div_ceil(128) * h.div_ceil(128);
++    (scene, hud, (tiles(scene) + tiles(hud)).div_ceil(8))
++}
 +const STANDARD_ASPECT: f32 = 16.0 / 9.0;
 +static CAMERA_MESSAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +
@@ -495,8 +748,7 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
 +        return false;
 +    }
 +    let Some(base) = crate::runtime::main_image() else { return false; };
-+    const SCENE: [u32; 2] = [3440, 1440];
-+    const HUD: [u32; 2] = [2560, 1440];
++    let (scene, hud, pool_mib) = plane_sizes(startup_display_mode());
 +    const STOCK: [u32; 2] = [3840, 2160];
 +    // The window call runs on the title thread after settings were copied.
 +    // Validate both the settings variant and its snapshots before any write.
@@ -566,7 +818,8 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
 +                return false;
 +            }
 +        }
-+        pool.write_unaligned(71 << 20);
++        // The fixed-height HUD is included at every scene resolution. The title requires under 2 MiB of unused space.
++        pool.write_unaligned(pool_mib << 20);
 +        selector_operand.write_unaligned(i32::try_from(aspect_distance).unwrap());
 +        matte_operand.write_unaligned(i32::try_from(matte_distance).unwrap());
 +        for (field, old) in fields.into_iter().zip(protection) {
@@ -576,28 +829,28 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
 +        ((base + CAMERA_ASPECT) as *mut f32).write_volatile(WIDE_ASPECT);
 +        CAMERA_SETTINGS.store(optics, Ordering::Release);
 +        CAMERA_MESSAGE.store(message, Ordering::Release);
-+        allocation.write(SCENE);
-+        descriptor.write(SCENE);
-+        scene_settings.write(SCENE);
-+        hud_descriptor.write(HUD);
-+        hud_settings.write(HUD);
++        allocation.write(scene);
++        descriptor.write(scene);
++        scene_settings.write(scene);
++        hud_descriptor.write(hud);
++        hud_settings.write(hud);
 +        ((base + 0xa9438f4) as *mut u8).write(1);
 +        ((settings + 0x1e8) as *mut u8).write(1);
 +    }
-+    tracing::info!("Cool Fox native display configured: 3440x1440 scene, 2560x1440 HUD");
++    tracing::info!(?scene,?hud,"Cool Fox native scene and HUD configured");
 +    true
 +}
 +
  pub extern "system" fn CreateWindowExW(
      ex_style: u32,
      class: PCWSTR,
-@@ -136,13 +273,22 @@ pub extern "system" fn CreateWindowExA(
+@@ -136,13 +308,25 @@ pub extern "system" fn CreateWindowExA(
      instance: HINSTANCE,
      param: *const c_void,
  ) -> HWND {
 -    let (x, y, width, height) = fit(parent, x, y, width, height);
 +    let ultrawide = configure_ultrawide(parent, width, height);
-+    let (x, y, width, height) = if ultrawide { (0, 0, 3440, 1440) }
++    let (x, y, width, height) = if ultrawide { unsafe { (0, 0, wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)) } }
 +        else { fit(parent, x, y, width, height) };
 +    let style = if ultrawide { (style & !wm::WS_OVERLAPPEDWINDOW) | wm::WS_POPUP } else { style };
      // SAFETY: the title's own arguments, forwarded (the size fitted).
@@ -608,14 +861,17 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
      };
 +    if ultrawide && !hwnd.is_null() {
 +        unsafe {
++            wm::SetPropW(hwnd, w!("CoolFox.WindowModes.1"), 1usize as _);
 +            wm::SetPropW(hwnd, w!("CoolFox.NativeWide.1"), 1usize as *mut c_void);
-+            wm::SetPropW(hwnd, w!("CoolFox.CameraMode.1"), 2usize as *mut c_void);
++            wm::SetPropW(hwnd, w!("CoolFox.DisplayModes.1"), 4usize as _);
++            wm::SetPropW(hwnd, w!("CoolFox.PanelHud.1"), 1usize as _);
++            wm::SetPropW(hwnd, w!("CoolFox.CameraMode.1"), startup_display_mode() as _);
 +        }
 +    }
      hook(hwnd);
      hwnd
  }
-@@ -236,6 +382,12 @@ fn hook(hwnd: HWND) {
+@@ -236,16 +420,124 @@ fn hook(hwnd: HWND) {
      unsafe {
          let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
          wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
@@ -628,10 +884,84 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
          wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
      }
  }
-@@ -246,6 +398,34 @@ extern "system" fn window_proc(
+ 
++// Cursor state belongs to the window's UI thread. Release only a rectangle
++// we still own; other applications may install a different clip on activation.
++#[derive(Clone, Copy)]
++struct CursorLock { hwnd: HWND, prior: RECT, clip: RECT, cursor: wm::HCURSOR, raised: bool }
++thread_local! { static CURSOR_LOCK: std::cell::Cell<Option<CursorLock>> = const { std::cell::Cell::new(None) }; }
++fn focus_message() -> u32 {
++    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *ID.get_or_init(|| unsafe { wm::RegisterWindowMessageW(w!("CoolFox.FocusControl.1")) })
++}
++unsafe fn update_focus(hwnd: HWND, enable: bool) {
++    unsafe {
++        let previous = CURSOR_LOCK.get().filter(|state| state.hwnd == hwnd);
++        if !enable || wm::GetForegroundWindow() != hwnd || wm::IsIconic(hwnd) != 0 {
++            if let Some(saved) = previous {
++                CURSOR_LOCK.set(None);
++                wm::RemovePropW(hwnd,w!("CoolFox.FocusActive.1"));
++                let mut current = RECT::default();
++                if wm::GetClipCursor(&mut current) != 0 &&
++                    (current.left,current.top,current.right,current.bottom) ==
++                    (saved.clip.left,saved.clip.top,saved.clip.right,saved.clip.bottom) {
++                    // ReShade can reinstate our old clip when its overlay closes. In that case the saved rectangle is also ours.
++                    let prior_is_ours = (saved.prior.left,saved.prior.top,saved.prior.right,saved.prior.bottom) ==
++                        (saved.clip.left,saved.clip.top,saved.clip.right,saved.clip.bottom);
++                    wm::ClipCursor(if prior_is_ours { std::ptr::null() } else { &saved.prior });
++                }
++                if !saved.cursor.is_null() && wm::GetCursor().is_null() { wm::SetCursor(saved.cursor); }
++                if saved.raised {
++                    wm::SetWindowPos(hwnd,wm::HWND_NOTOPMOST,0,0,0,0,
++                        wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_NOACTIVATE);
++                }
++            }
++            return;
++        }
++        let mut info: wm::WINDOWINFO = std::mem::zeroed();
++        info.cbSize = size_of::<wm::WINDOWINFO>() as u32;
++        let mut prior = RECT::default();
++        if wm::GetWindowInfo(hwnd, &mut info) == 0 || wm::GetClipCursor(&mut prior) == 0 { return; }
++        let mut clip = info.rcClient;
++        // Keep the pointer away from the shell's auto-hide taskbar activation strip.
++        clip.left += 3; clip.right -= 3; clip.top += 3; clip.bottom -= 3;
++        if clip.left >= clip.right || clip.top >= clip.bottom { return; }
++        if wm::ClipCursor(&clip) == 0 { return; }
++        let mut state = previous.unwrap_or(CursorLock {
++            hwnd, prior, clip, cursor: wm::GetCursor(), raised: info.dwExStyle & wm::WS_EX_TOPMOST == 0,
++        });
++        state.clip = clip;
++        CURSOR_LOCK.set(Some(state));
++        wm::SetCursor(std::ptr::null_mut());
++        wm::SetPropW(hwnd,w!("CoolFox.FocusActive.1"),1usize as _);
++        if previous.is_none() && state.raised {
++            wm::SetWindowPos(hwnd,wm::HWND_TOPMOST,0,0,0,0,
++                wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_NOACTIVATE);
++        }
++    }
++}
+ extern "system" fn window_proc(
+     hwnd: HWND,
+     message: u32,
      wparam: WPARAM,
      lparam: LPARAM,
  ) -> LRESULT {
++    if !unsafe { wm::GetPropW(hwnd,w!("CoolFox.WindowModes.1")) }.is_null() {
++        if victory_gpu::dxgi::handle_window_transition(hwnd as usize,message) { return 1; }
++        let enabled = !unsafe { wm::GetPropW(hwnd,w!("CoolFox.FocusWanted.1")) }.is_null();
++        if (message >= 0xc000 && message == focus_message()) || message == wm::WM_SETFOCUS ||
++            message == wm::WM_SIZE || message == wm::WM_MOVE ||
++            (message == wm::WM_ACTIVATE && wparam & 0xffff != 0) {
++            if enabled || CURSOR_LOCK.get().is_some() { unsafe { update_focus(hwnd,enabled); } }
++        } else if message == wm::WM_KILLFOCUS || message == wm::WM_DESTROY ||
++            (message == wm::WM_ACTIVATE && wparam & 0xffff == 0) {
++            unsafe { update_focus(hwnd,false); }
++        } else if message == wm::WM_SETCURSOR && lparam & 0xffff == wm::HTCLIENT as isize &&
++            CURSOR_LOCK.get().is_some_and(|state| state.hwnd == hwnd) {
++            unsafe { wm::SetCursor(std::ptr::null_mut()); }
++            return 1;
++        }
++    }
 +    if message >= 0xc000 && message == QUALITY_MESSAGE.load(Ordering::Acquire) && super::graphics_profiles::available()
 +        && let Some(base)=crate::runtime::main_image() {
 +        unsafe { super::graphics_profiles::apply(hwnd,wparam,base); }
@@ -643,18 +973,21 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
 +        return 0;
 +    }
 +    if message >= 0xc000 && message == CAMERA_MESSAGE.load(Ordering::Acquire)
-+        && matches!(wparam, 1 | 2) && !unsafe { wm::GetPropW(hwnd, w!("CoolFox.CameraMode.1")) }.is_null()
++        && matches!(wparam, 1..=4) && !unsafe { wm::GetPropW(hwnd, w!("CoolFox.CameraMode.1")) }.is_null()
 +        && let Some(base) = crate::runtime::main_image() {
-+        let ratio = if wparam == 2 { WIDE_ASPECT } else { STANDARD_ASPECT };
++        let mut rect=RECT::default();
++        let ratio = if wparam == 1 { STANDARD_ASPECT } else if unsafe { wm::GetClientRect(hwnd,&mut rect) }!=0 && rect.bottom>0 { rect.right as f32 / rect.bottom as f32 } else { WIDE_ASPECT };
 +        // Applied on the title's window thread. Publish the presentation
 +        // mode only after changing the native frustum used for new frames.
 +        unsafe {
 +            let settings = CAMERA_SETTINGS.load(Ordering::Acquire);
 +            if settings.is_null() { return 0; }
++            let (scene, hud, pool_mib) = plane_sizes(wparam);
++            if !super::graphics_profiles::request_size(base, scene, hud, pool_mib) { return 0; }
 +            (&raw mut (*settings).aspect).write_volatile(ratio);
-+            (&raw mut (*settings).matte_half_extent).write_volatile(if wparam == 2 { 0.0 } else { 0.5 });
++            (&raw mut (*settings).matte_half_extent).write_volatile(if wparam != 1 { 0.0 } else { 0.5 });
 +            ((base + CAMERA_ASPECT) as *mut f32).write_volatile(ratio);
-+            if wparam == 2 { wm::RemovePropW(hwnd, w!("CoolFox.StandardView.1")); }
++            if wparam != 1 { wm::RemovePropW(hwnd, w!("CoolFox.StandardView.1")); }
 +            else { wm::SetPropW(hwnd, w!("CoolFox.StandardView.1"), 1usize as *mut c_void); }
 +            wm::SetPropW(hwnd, w!("CoolFox.CameraMode.1"), wparam as *mut c_void);
 +        }
@@ -663,7 +996,7 @@ index 09c6baa69c86654b0536f6adebfbd14ecd705e1a..f6dbb44ff206cf9bf210e53224e7fd23
      // A user close (close button, Alt+F4, window or taskbar menu); a
      // console title never sees one, nor a WM_CLOSE from it.
      if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
-@@ -261,11 +441,18 @@ extern "system" fn window_proc(
+@@ -261,11 +553,18 @@ extern "system" fn window_proc(
      if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
          return 0;
      }
@@ -1118,10 +1451,10 @@ index 0000000000000000000000000000000000000000..9a137e8cd9ad8433c36626db92a39a71
 +}
 diff --git a/crates/victory-hle/src/modules/graphics_profiles.rs b/crates/victory-hle/src/modules/graphics_profiles.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9bc63dd4047835768ae84a121c495075c03bfbe
+index 0000000000000000000000000000000000000000..d04be2f6300e9f12ec91849336fa9ccd43feb283
 --- /dev/null
 +++ b/crates/victory-hle/src/modules/graphics_profiles.rs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,261 @@
 +//! Quality-only presets for the hash-checked 1.0.2.1 title. The executable
 +//! selects its console at boot. Its settings owner can reconfigure the renderer
 +//! after boot through the same transaction used by the title settings menu.
@@ -1177,6 +1510,77 @@ index 0000000000000000000000000000000000000000..e9bc63dd4047835768ae84a121c49507
 +#[repr(align(32))]
 +struct Candidate([u8; 0x6f8]);
 +
++// Build the title's normal settings transaction on its window thread.
++unsafe fn edit_settings(base: usize, owner: usize, edit: impl FnOnce(*mut u8)) {
++    unsafe {
++        type Init = unsafe extern "system" fn(*mut u8);
++        type Assign = unsafe extern "system" fn(*mut u8, *const u8);
++        type Commit = unsafe extern "system" fn(usize, *const u8, u32);
++        type DropContainer = unsafe extern "system" fn(*mut u8, u32);
++        let init_user: Init = std::mem::transmute(base + 0x1a5b890);
++        let init_graphics: Init = std::mem::transmute(base + 0x5812a20);
++        let assign: Assign = std::mem::transmute(base + 0x1d70750);
++        let commit: Commit = std::mem::transmute(base + 0x1d70c40);
++        let destroy: DropContainer = std::mem::transmute(base + 0x2242130);
++        let mut temp = Candidate([0; 0x6f8]);
++        let candidate = temp.0.as_mut_ptr();
++        candidate.cast::<usize>().write(base + 0x655b9a0);
++        init_user(candidate.add(0x10));
++        init_graphics(candidate.add(0x450));
++        assign(candidate, (owner + 0x848) as *const u8);
++        edit(candidate.add(0x450));
++        commit(owner, candidate, 0);
++        destroy(candidate, 0);
++    }
++}
++
++pub(super) unsafe fn request_size(base: usize, scene: [u32;2], hud: [u32;2], pool_mib: u32) -> bool {
++    unsafe {
++        let manager = *((base + 0xaad3ce0) as *const usize);
++        if manager == 0 { return false; }
++        let owner = *((manager + 8) as *const usize);
++        if owner == 0 || *(owner as *const usize) != base + 0x6194cc0 ||
++            *((owner + 0x848) as *const usize) != base + 0x655b9a0 { return false; }
++        let current = *((owner + 0xc98 + 0x204) as *const [u32;2]);
++        if current == scene { return true; }
++        // The native display maintenance routine drains submitted GPU work and
++        // retires all four old planes when leaving the separate-HUD layout.
++        // Use the title's stock 4K base-only layout as its intermediate state.
++        use windows_sys::Win32::System::{Memory::*, Diagnostics::Debug::FlushInstructionCache, Threading::GetCurrentProcess};
++        let descriptor = (base + 0xa9438cc) as *mut [u32;2];
++        let hud_descriptor = (base + 0xa9438ec) as *mut [u32;2];
++        let overlay = (base + 0xa9438f4) as *mut u8;
++        let pool = (base + 0x247ad4b) as *mut u32;
++        let refresh: unsafe extern "system" fn() = std::mem::transmute(base + 0x248d810);
++        let mut old = 0;
++        if overlay.read() != 1 || VirtualProtect(pool.cast(), 4, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
++            return false;
++        }
++        let mut ignored = 0;
++        descriptor.write([3840,2160]);
++        overlay.write(0);
++        pool.write_unaligned(64 << 20);
++        FlushInstructionCache(GetCurrentProcess(),pool.cast(),4);
++        refresh();
++        pool.write_unaligned(pool_mib << 20);
++        FlushInstructionCache(GetCurrentProcess(),pool.cast(),4);
++        VirtualProtect(pool.cast(),4,old,&mut ignored);
++        hud_descriptor.write(hud);
++        descriptor.write(scene);
++        overlay.write(1);
++        refresh();
++        edit_settings(base, owner, |graphics| {
++            graphics.add(0x204).cast::<[u32;2]>().write(scene);
++            graphics.add(0x1ec).cast::<[u32;2]>().write(hud);
++        });
++        // The title handles this request at its own frame boundary and runs
++        // the registered render-scale, viewport, Scaleform and target updates.
++        let schedule_resize: unsafe extern "system" fn() = std::mem::transmute(base + 0x2473670);
++        schedule_resize();
++        true
++    }
++}
++
 +pub(super) unsafe fn apply(hwnd: HWND, profile: usize, base: usize) {
 +    let poll = profile == 0;
 +    let profile = if poll {
@@ -1210,28 +1614,13 @@ index 0000000000000000000000000000000000000000..e9bc63dd4047835768ae84a121c49507
 +            return;
 +        }
 +        if !poll {
-+            type Init = unsafe extern "system" fn(*mut u8);
-+            type Assign = unsafe extern "system" fn(*mut u8, *const u8);
-+            type Commit = unsafe extern "system" fn(usize, *const u8, u32);
-+            type DropContainer = unsafe extern "system" fn(*mut u8, u32);
-+            let init_user: Init = std::mem::transmute(base + 0x1a5b890);
-+            let init_graphics: Init = std::mem::transmute(base + 0x5812a20);
-+            let assign: Assign = std::mem::transmute(base + 0x1d70750);
-+            let commit: Commit = std::mem::transmute(base + 0x1d70c40);
-+            let destroy: DropContainer = std::mem::transmute(base + 0x2242130);
-+            let mut temp = Candidate([0; 0x6f8]);
-+            let candidate = temp.0.as_mut_ptr();
-+            candidate.cast::<usize>().write(base + 0x655b9a0);
-+            init_user(candidate.add(0x10));
-+            init_graphics(candidate.add(0x450));
-+            assign(candidate, (owner + 0x848) as *const u8);
-+            for &(off, width, values) in FIELDS {
-+                let bits = values[profile - 1].to_le_bytes();
-+                std::ptr::copy_nonoverlapping(bits.as_ptr(), candidate.add(0x450 + off), width);
-+            }
 +            victory_gpu::pipeline::set_profile_rt(profile == 3);
-+            commit(owner, candidate, 0);
-+            destroy(candidate, 0);
++            edit_settings(base, owner, |graphics| {
++                for &(off, width, values) in FIELDS {
++                    let bits = values[profile - 1].to_le_bytes();
++                    std::ptr::copy_nonoverlapping(bits.as_ptr(), graphics.add(off), width);
++                }
++            });
 +        }
 +        let matches = FIELDS.iter().all(|&(off, width, values)| {
 +            let observed = std::slice::from_raw_parts((owner + 0xc98 + off) as *const u8, width);
@@ -1329,10 +1718,10 @@ index 0000000000000000000000000000000000000000..e9bc63dd4047835768ae84a121c49507
 +}
 diff --git a/crates/victory-hle/src/modules/title_prompts.rs b/crates/victory-hle/src/modules/title_prompts.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bed967c625ea26f99514156210582d8a85a7d36e
+index 0000000000000000000000000000000000000000..fd63009665e489b50263d9132cbdc6163060d7a6
 --- /dev/null
 +++ b/crates/victory-hle/src/modules/title_prompts.rs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,164 @@
 +//! Scaleform adapter for the fingerprinted Xbox 1.0.2.1 UI. The title owns the
 +//! VM and objects. Three additional GamePad query methods expose three bits of
 +//! context to all instances of the shared button sprite, including cached UI.
@@ -1452,7 +1841,7 @@ index 0000000000000000000000000000000000000000..bed967c625ea26f99514156210582d8a
 +        let (header, rest) = delta.split_at_checked(4)?;
 +        let offset = u16::from_le_bytes([header[0], header[1]]) as usize;
 +        let size = u16::from_le_bytes([header[2], header[3]]) as usize;
-+        if size == 0 || movie.len() + size > original.len() {
++        if size == 0 || movie.len() + size > u16::MAX as usize {
 +            return None;
 +        }
 +        if offset == 65535 {
@@ -1484,8 +1873,14 @@ index 0000000000000000000000000000000000000000..bed967c625ea26f99514156210582d8a
 +    let (hash, instructions) = include_bytes!("title_prompts/icons.delta").split_at(8);
 +    if let Some(movie) = apply_delta(source, instructions) {
 +        if fingerprint(&movie) == u64::from_le_bytes(hash.try_into().unwrap()) {
-+            data[..movie.len()].copy_from_slice(&movie);
-+            data[movie.len()..ORIGINAL_LEN].fill(0);
++            // The guest reads the stock-size slot. Its GFx loader accepts a
++            // compressed CFX movie with the original uncompressed-length field.
++            let mut packed = vec![0; ORIGINAL_LEN];
++            packed[..8].copy_from_slice(&movie[..8]);
++            packed[0] = b'C';
++            let (body, status) = zlib_rs::compress_slice(&mut packed[8..], &movie[8..], Default::default());
++            if status != zlib_rs::ReturnCode::Ok || body.is_empty() { return; }
++            data[..ORIGINAL_LEN].copy_from_slice(&packed);
 +            MOVIES.fetch_add(1, Ordering::Relaxed);
 +            tracing::info!("loaded native PC prompt sprites from the title icon library");
 +        }
@@ -1493,10 +1888,10 @@ index 0000000000000000000000000000000000000000..bed967c625ea26f99514156210582d8a
 +}
 diff --git a/crates/victory-hle/src/modules/title_prompts/build_icons.py b/crates/victory-hle/src/modules/title_prompts/build_icons.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..debf7d50b35f38802f8dc71f0a17019e8e651e75
+index 0000000000000000000000000000000000000000..07b76096a165a770eb64c9db637ca717f6a12cb1
 --- /dev/null
 +++ b/crates/victory-hle/src/modules/title_prompts/build_icons.py
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +from pathlib import Path
 +import struct
 +import argparse, hashlib, subprocess, sys, tempfile, zlib
@@ -1530,7 +1925,8 @@ index 0000000000000000000000000000000000000000..debf7d50b35f38802f8dc71f0a17019e
 +        if t==82:s=abc
 +        o+=tag(t,s)
 +    struct.pack_into('<I',o,4,len(o))
-+    assert len(o)<=len(b)
++    if 8+len(zlib.compress(o[8:]))>len(b):
++        raise ValueError(f"Generated movie needs {len(o)} bytes. The title slot fits {len(b)}.")
 +    return o
 +
 +def main():
@@ -1613,14 +2009,28 @@ index 0000000000000000000000000000000000000000..12d08bd45750ad7d2da22d0b2a2cf5d1
 +    output.write_bytes(encode(source.read_bytes(),edited.read_bytes()))
 diff --git a/crates/victory-hle/src/modules/title_prompts/generate_keys.py b/crates/victory-hle/src/modules/title_prompts/generate_keys.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1c9ca5b42f85e47201ef6f9260ecb79ad5d0b218
+index 0000000000000000000000000000000000000000..059bc67660a0f1f63824eb6309e22c748ce4173d
 --- /dev/null
 +++ b/crates/victory-hle/src/modules/title_prompts/generate_keys.py
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,94 @@
 +from pathlib import Path
 +import sys
 +r=Path(sys.argv[1])
-+font={'A':'25755','B':'65656','C':'34443','D':'65556','E':'74647','F':'74644','G':'34553','H':'55755','I':'72227','J':'11152','K':'55655','L':'44447','M':'57755','N':'57775','O':'25552','P':'65644','Q':'25573','R':'65655','S':'34216','T':'72222','U':'55557','V':'55552','W':'55575','X':'55255','Y':'55222','Z':'71247','/':'11244','8':'25252','2':'61247'}
++import json
++
++# Printable coordinates keep the native movie small. Path and color separators
++# fall outside the coordinate alphabet. No texture or installed font is needed.
++art=json.loads((Path(__file__).parent/'rdr2-glyphs.json').read_text())
++art['K']=[40,[[[(15,10),(19,10),(19,18),(23,10),(27,10),(22,20),(27,30),(22,30),(19,23),(19,30),(15,30)]]]]
++number_two=[(26,23),(26,20),(28,18),(32,18),(34,20),(34,25),(29,31),(28,34),(34,34),(34,37),(25,37),(25,33),(31,25),(31,21),(29,21),(29,23)]
++art['N2']=[40,[[number_two]+[p for p in art['N8'][1][0] if max(x for x,y in p)<22]]]
++
++def pack(icon):
++    width,layers=icon
++    def polygon(points):
++        return ''.join(chr(48+n) for point in points for n in point)
++    return chr(48+width)+'!'.join('#'.join(map(polygon,layer)) for layer in layers)
++
 +def labels(i):
 + if 4<=i<=11:return [["UP","DOWN","LEFT","RIGHT","ARWS","ARWS","UP/DN","LT/RT"][i-4]]*5
 + if 12<=i<=20:
@@ -1656,111 +2066,253 @@ index 0000000000000000000000000000000000000000..1c9ca5b42f85e47201ef6f9260ecb79a
 +     for(var k:int=0;k<numChildren;++k){if(getChildAt(k)!=face)getChildAt(k).visible=!face.visible;}
 +     if(!face.visible)return;
 +     face.graphics.clear();
-+     face.graphics.beginFill(0x16171b);face.graphics.drawRect(0,8,64,48);face.graphics.endFill();
-+     face.graphics.beginFill(0xf7f8fa);face.graphics.drawRect(2,10,60,44);face.graphics.endFill();
-+     var u:Number=Math.min(6,55/(text.length*4-1));
-+     var x:Number=(64-u*(text.length*4-1))/2;var y:Number=(64-5*u)/2;
-+     face.graphics.beginFill(0x16171b);
-+     for(var i:int=0;i<text.length;++i){
-+       var bits:int=mask(text.charCodeAt(i));
-+       for(var row:int=0;row<5;++row)for(var col:int=0;col<3;++col){
-+         if(bits & (1 << (14-row*3-col)))face.graphics.drawRect(x+u*(4*i+col),y+u*row,u,u);
++     var parts:Array;
++     if(text=="WASD")parts=["W","A","S","D"];
++     else if(text=="ARWS")parts=["UP","LEFT","DOWN","RIGHT"];
++     else if(text=="IJKL")parts=["I","J","K","L"];
++     else if(text=="UP/DN")parts=["UP","DOWN"];
++     else if(text=="LT/RT")parts=["LEFT","RIGHT"];
++     else parts=text.split("/");
++     var cols:int=parts.length>1?2:1;
++     var rows:int=parts.length>2?2:1;
++     for(var i:int=0;i<parts.length;++i){
++       var glyph:String=shapes[parts[i]];
++       if(!glyph)continue;
++       var w:int=glyph.charCodeAt(0)-48;
++       var scale:Number=Math.min((64/cols-2)/w,(62/rows-2)/40);
++       var x:Number=(i%cols+0.5)*64/cols-w*scale/2;
++       var y:Number=(int(i/cols)+0.5)*64/rows-20*scale;
++       var layers:Array=glyph.substr(1).split("!");
++       if(layers.length==1){face.graphics.beginFill(0xffffff);face.graphics.drawRect(x,y,w*scale,40*scale);face.graphics.endFill();}
++       for(var j:int=0;j<layers.length;++j){
++         face.graphics.beginFill(layers.length==1 || j==2 ? 0x151515 : j==0 ? 0xffffff : 0x999999);
++         var paths:Array=layers[j].split("#");
++         for(var n:int=0;n<paths.length;++n){
++           var path:String=paths[n];
++           face.graphics.moveTo(x+(path.charCodeAt(0)-48)*scale,y+(path.charCodeAt(1)-48)*scale);
++           for(var k2:int=2;k2<path.length;k2+=2)face.graphics.lineTo(x+(path.charCodeAt(k2)-48)*scale,y+(path.charCodeAt(k2+1)-48)*scale);
++           face.graphics.lineTo(x+(path.charCodeAt(0)-48)*scale,y+(path.charCodeAt(1)-48)*scale);
++         }
++         face.graphics.endFill();
 +       }
 +     }
-+     face.graphics.endFill();
 +   }
-+   private function mask(ch:int):int {
 +"""
-+for k,v in font.items():s+=f'     if(ch=={ord(k)})return {int(v,8)};\n'
-+s+='     return 0;\n   }\n   private function caption(id:int,m:int):String {\n     if(m<1 || m>5)return "";\n'
-+for i in ids:
-+ ls=labels(i);s+=f'     if(id=={i}){{'
-+ for idx,v in enumerate(ls[:-1],1):
-+  if v!=ls[-1]:s+=f'if(m=={idx})return "{v}";'
-+ s+=f'return "{ls[-1]}";}}\n'
-+s+='     return "";\n   }\n }\n}\n'
++s+='   private static var shapes:Object={'+','.join(json.dumps(k)+':'+json.dumps(pack(v)) for k,v in art.items())+'};\n'
++# Each slot has a row of context-specific key names. Reuse identical rows.
++rows=list(dict.fromkeys('|'.join(labels(i)) for i in ids))
++slots=''.join(chr(65+rows.index('|'.join(labels(i)))) if i in ids else '.' for i in range(60))
++s+='   private static var bindings:Array=['+','.join(json.dumps(row)+'.split("|")' for row in rows)+'];\n'
++s+='   private function caption(id:int,m:int):String {if(m<1 || m>5)return "";return bindings['+json.dumps(slots)+'.charCodeAt(id)-65][m-1];}\n }\n}\n'
 +(r/'Main_Button_30.as').write_text(s)
 +for i in ids:
 + if i!=30:(r/f'Main_Button_{i}.as').write_text(f'package platform_xbsx.input_icons {{ public class Main_Button_{i} extends Main_Button_30 {{ public function Main_Button_{i}() {{ super(); pcIcon={i}; }} }} }}\n')
 diff --git a/crates/victory-hle/src/modules/title_prompts/icons.delta b/crates/victory-hle/src/modules/title_prompts/icons.delta
 new file mode 100644
-index 0000000000000000000000000000000000000000..c454ecfd51888966e466d29dc136a7351af20769
+index 0000000000000000000000000000000000000000..721922c1fec3e432f609ee81a9c58dddab01f303
 GIT binary patch
-literal 7481
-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
-Ydq~V8@55q;utY2HfKgy@;4a($1L(f~5dZ)H
+literal 9973
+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
 
 literal 0
 HcmV?d00001
 
+diff --git a/crates/victory-hle/src/modules/title_prompts/rdr2-glyphs.json b/crates/victory-hle/src/modules/title_prompts/rdr2-glyphs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..d17d0c64873ac76590742094f66f64444e81c2e2
+--- /dev/null
++++ b/crates/victory-hle/src/modules/title_prompts/rdr2-glyphs.json
+@@ -0,0 +1 @@
++{"SPACE":[61,[[[[18,21],[18,27],[43,27],[43,21],[41,21],[41,25],[20,25],[20,21]]]]],"ENTER":[61,[[[[44,10],[42,10],[42,24],[24,24],[23,21],[16,25],[23,29],[24,26],[42,26],[44,26]]]]],"BKSP":[61,[[[[12,20],[17,23],[18,21],[48,21],[48,19],[18,19],[18,17]]]]],"ESC":[40,[[[[8,13],[8,27],[13,27],[13,26],[10,26],[9,25],[9,21],[10,20],[12,20],[12,19],[9,18],[9,15],[13,14],[13,13]],[[27,12],[25,14],[25,16],[25,24],[26,27],[29,27],[31,26],[32,22],[30,22],[30,25],[29,26],[27,25],[27,15],[29,14],[30,17],[32,17],[32,15],[30,13]],[[18,12],[16,14],[16,18],[21,23],[21,25],[19,26],[18,23],[16,23],[16,25],[17,27],[20,27],[22,26],[23,23],[22,21],[18,17],[18,15],[20,14],[21,16],[23,16],[21,13]]]]],"C":[40,[[[[17,11],[15,14],[15,26],[17,29],[20,29],[23,28],[24,23],[21,23],[21,26],[19,27],[17,26],[17,14],[18,13],[20,13],[21,16],[24,16],[24,15],[22,11],[20,10]]]]],"V":[40,[[[[15,11],[18,29],[21,29],[24,11],[22,11],[21,20],[20,23],[19,21],[18,12],[17,11]]]]],"F":[40,[[[[23,10],[16,10],[16,29],[18,29],[18,21],[22,20],[22,19],[19,18],[18,17],[18,13],[23,13]]]]],"CTRL":[61,[[[[40,14],[41,14],[42,16],[42,19],[41,20],[40,20],[39,19],[39,15]],[[48,13],[47,14],[48,14],[48,26],[47,26],[48,27],[53,27],[53,26],[49,25],[49,13]],[[38,13],[38,27],[39,27],[39,23],[40,22],[41,23],[42,27],[44,27],[42,23],[44,20],[44,15],[42,13]],[[29,13],[29,14],[31,15],[31,27],[33,27],[33,15],[35,14],[35,13]],[[22,13],[20,15],[20,26],[22,27],[25,27],[27,25],[27,23],[25,23],[24,26],[23,26],[22,25],[22,16],[23,14],[24,14],[25,17],[27,17],[27,15],[25,13]],[[6,13],[6,27],[12,27],[12,26],[8,25],[8,13]]]]],"TAB":[40,[[[[27,20],[29,20],[30,22],[30,24],[28,26],[27,25]],[[19,16],[20,17],[19,22],[18,21]],[[27,14],[29,14],[30,15],[30,18],[29,19],[27,18]],[[25,13],[25,27],[31,27],[32,25],[32,21],[30,19],[32,17],[32,15],[30,13]],[[18,13],[15,27],[17,27],[17,25],[18,24],[20,24],[21,25],[21,27],[23,27],[20,13]],[[8,13],[8,14],[10,15],[10,27],[11,27],[11,15],[13,14],[13,13]]]]],"UP":[40,[[[[20,10],[16,16],[16,18],[19,18],[19,30],[21,30],[21,18],[24,18]]]]],"DOWN":[40,[[[[21,10],[19,10],[19,22],[16,22],[20,30],[24,22],[21,22]]]]],"LEFT":[40,[[[[10,20],[17,24],[18,21],[30,21],[30,19],[18,19],[17,15]]]]],"RIGHT":[40,[[[[29,19],[22,15],[22,19],[10,19],[10,20],[22,20],[22,24],[29,20]]]]],"N8":[40,[[[[29,27],[31,27],[32,29],[32,34],[31,35],[29,35],[28,34],[28,29]],[[29,20],[31,20],[32,21],[32,25],[31,26],[29,26],[28,25],[28,21]],[[28,18],[26,21],[26,25],[27,26],[26,29],[26,34],[27,36],[31,37],[32,36],[34,34],[34,29],[33,27],[34,24],[34,21],[33,19]],[[15,15],[15,20],[19,20],[19,15]],[[9,15],[9,20],[14,20],[14,16]],[[4,15],[3,20],[8,20],[8,16]],[[15,9],[15,14],[19,14],[19,9]],[[9,9],[9,14],[13,14],[14,10]],[[3,9],[3,14],[8,14],[8,9]],[[15,3],[15,7],[19,7],[19,3]],[[9,3],[9,7],[14,7],[14,3]],[[3,3],[3,7],[8,7],[8,3]]]]],"PGUP":[61,[[[[20,14],[21,16],[22,21],[21,23],[20,23],[19,22]],[[10,14],[13,15],[13,19],[12,20],[9,20]],[[36,13],[36,27],[41,27],[41,26],[38,26],[38,21],[40,20],[40,19],[38,19],[38,14],[41,14],[41,13]],[[28,13],[27,14],[27,25],[29,27],[31,27],[33,25],[33,20],[30,21],[32,22],[32,25],[31,26],[29,26],[28,25],[28,15],[29,14],[31,14],[32,15],[32,17],[33,17],[33,15],[32,13]],[[19,13],[17,27],[18,27],[18,25],[19,24],[22,24],[22,27],[24,27],[21,13]],[[12,13],[8,13],[8,27],[9,27],[9,22],[13,21],[14,20],[14,15]],[[51,11],[47,17],[50,17],[50,28],[52,28],[52,17],[54,16]]]]],"PGDN":[61,[[[[20,14],[21,16],[22,22],[21,23],[19,22]],[[10,14],[13,15],[13,19],[12,20],[9,20]],[[36,13],[36,27],[41,27],[41,26],[38,26],[38,21],[40,20],[40,19],[38,19],[38,14],[41,14],[41,13]],[[19,13],[17,27],[18,27],[18,25],[19,24],[22,24],[22,27],[24,27],[21,13]],[[12,13],[8,13],[8,27],[9,27],[9,22],[13,21],[14,20],[14,15]],[[30,12],[27,14],[27,25],[29,27],[31,27],[33,25],[33,20],[31,20],[30,21],[32,22],[32,25],[31,26],[29,26],[28,25],[28,15],[29,14],[31,14],[32,15],[32,17],[33,17],[33,15],[32,13]],[[50,10],[50,21],[47,21],[51,27],[54,21],[52,21],[52,11]]]]],"Q":[40,[[[[19,13],[21,15],[21,26],[20,27],[18,27],[17,26],[17,15]],[[17,11],[15,13],[14,14],[15,27],[17,29],[25,29],[25,27],[22,27],[23,25],[23,13],[20,11]]]]],"E":[40,[[[[16,11],[16,29],[23,29],[23,27],[18,26],[18,21],[19,20],[21,21],[22,20],[22,18],[18,18],[18,13],[23,13],[23,11]]]]],"X":[40,[[[[15,10],[18,19],[15,29],[18,28],[19,23],[20,23],[22,29],[24,29],[21,20],[24,10],[22,10],[20,16],[19,16],[17,10]]]]],"L":[40,[[[[16,11],[16,29],[23,29],[23,27],[18,26],[18,11]]]]],"J":[40,[[[[24,10],[21,10],[21,26],[20,27],[19,27],[18,26],[18,23],[15,22],[15,26],[17,28],[18,29],[22,28],[24,26]]]]],"R":[40,[[[[18,12],[20,12],[21,14],[21,18],[20,19],[18,19],[17,13]],[[15,10],[15,11],[15,29],[18,28],[18,22],[20,23],[21,28],[24,29],[21,22],[24,19],[24,13],[23,11],[21,10]]]]],"I":[40,[[[[18,10],[18,29],[21,29],[21,10]]]]],"W":[40,[[[[12,10],[15,29],[17,29],[18,28],[19,19],[20,17],[22,29],[24,29],[27,10],[25,10],[24,20],[23,21],[21,10],[19,10],[17,20],[16,21],[14,10]]]]],"A":[40,[[[[20,15],[21,17],[21,21],[21,22],[19,22]],[[18,10],[15,29],[18,29],[18,26],[19,24],[21,24],[22,25],[22,29],[25,29],[21,10]]]]],"S":[40,[[[[19,10],[16,12],[15,17],[16,19],[20,22],[21,24],[21,26],[19,27],[18,26],[18,24],[15,24],[15,25],[17,29],[20,29],[23,27],[24,24],[22,21],[18,16],[18,14],[20,13],[21,15],[24,15],[23,12],[22,11]]]]],"D":[40,[[[[20,13],[21,14],[21,25],[18,27],[18,26],[18,13]],[[15,10],[15,29],[21,29],[24,26],[24,13],[23,11],[21,10]]]]],"SHIFT":[61,[[[[37,12],[38,12],[44,19],[40,20],[40,28],[34,28],[34,20],[30,19]],[[16,13],[16,27],[22,27],[22,26],[20,26],[19,26],[18,25],[18,13]],[[37,10],[27,21],[33,21],[33,29],[41,29],[41,21],[47,21]]]]],"LMB":[37,[[[[31,1],[26,0],[7,0],[4,2],[0,6],[0,33],[6,39],[9,40],[29,40],[31,39],[37,32],[37,7],[35,5]]],[[[18,6],[17,7],[17,18],[18,19],[20,16],[19,7]],[[20,3],[22,8],[22,17],[22,19],[20,21],[20,23],[34,23],[35,14],[34,8],[28,3]],[[16,2],[7,3],[2,7],[2,23],[17,23],[17,21],[14,19],[14,16],[14,8],[15,5],[16,4]]],[[[7,3],[2,7],[2,23],[16,23],[16,21],[14,18],[14,7],[16,3]]]]],"RMB":[38,[[[[4,2],[0,7],[0,33],[5,38],[9,40],[29,40],[31,39],[37,33],[37,10],[36,5],[31,1],[27,0],[7,0]]],[[[18,6],[17,7],[17,17],[18,18],[19,18],[20,8],[19,7]],[[20,3],[22,8],[22,17],[21,20],[20,20],[20,23],[34,23],[35,22],[34,7],[29,3],[24,2]],[[15,2],[7,3],[2,7],[3,11],[2,23],[16,23],[17,21],[14,19],[14,17],[14,7],[16,3]]],[[[20,3],[22,7],[23,13],[22,19],[20,21],[20,22],[34,22],[35,19],[34,19],[35,14],[34,8],[28,3]]]]],"MOUSE":[37,[[[[4,2],[0,6],[0,33],[0,34],[7,39],[27,40],[31,38],[37,32],[37,7],[35,4],[29,0],[11,0],[8,0]]],[[[17,6],[17,7],[17,17],[18,18],[19,18],[20,17],[19,9],[20,9],[19,7]],[[20,2],[20,3],[22,5],[22,7],[22,17],[20,20],[20,22],[34,22],[35,13],[34,7],[28,2]],[[16,2],[15,2],[6,3],[2,7],[2,22],[16,22],[16,21],[14,18],[14,7],[16,4]]],[]]]}
+diff --git a/crates/victory-hle/src/modules/title_prompts/trace_rdr2.py b/crates/victory-hle/src/modules/title_prompts/trace_rdr2.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..39b7222e655537dd2f44ea46c726efc377d1e39e
+--- /dev/null
++++ b/crates/victory-hle/src/modules/title_prompts/trace_rdr2.py
+@@ -0,0 +1,79 @@
++"""Trace the functional key and mouse symbols from Rockstar's English RDR2 PC manual.
++
++Run with Python, PyMuPDF, Pillow, NumPy and opencv-python. The rectangles below
++are identified by the center of the printed key on a 1000-unit-wide page.
++Only normalized polygons are exported. The manual is a local build input.
++"""
++import argparse
++import io
++import json
++from pathlib import Path
++
++import cv2
++import numpy as np
++import pymupdf
++from PIL import Image
++
++# Page indices start at zero. Include the wide keys' complete face.
++SAMPLES = {
++    "SPACE": (2,324,106), "ENTER": (2,380,106), "BKSP": (2,819,145),
++    "ESC": (2,385,145), "C": (2,427,299), "V": (2,380,338),
++    "F": (2,867,222), "CTRL": (2,861,261), "TAB": (2,867,300),
++    "UP": (2,867,338), "DOWN": (2,867,377), "LEFT": (2,867,416),
++    "RIGHT": (2,867,455), "N8": (2,867,494), "PGUP": (3,420,106),
++    "PGDN": (3,420,145), "Q": (3,371,106), "E": (3,371,145), "X": (3,427,223),
++    "L": (3,867,377), "J": (3,867,416), "R": (3,867,571),
++    "I": (4,427,299), "W": (5,331,454), "A": (5,363,454),
++    "S": (5,395,454), "D": (5,427,454), "SHIFT": (5,420,493),
++    "LMB": (4,428,493), "RMB": (4,381,454), "MOUSE": (2,428,261),
++}
++
++def contours(mask, origin, height):
++    outlines, _ = cv2.findContours(mask.astype('uint8'), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
++    result = []
++    for outline in outlines:
++        if abs(cv2.contourArea(outline)) < 4:
++            continue
++        points = cv2.approxPolyDP(outline, 0.95, True).reshape(-1, 2)
++        coords = np.rint((points-origin)*40/height).astype(int)
++        clean = [tuple(p) for i,p in enumerate(coords.tolist()) if tuple(p) != tuple(coords[i-1])]
++        if len(set(clean)) >= 3:
++            result.append(clean)
++    return result
++
++def trace(page, x, y, mouse):
++    scale = page.shape[1]/1000
++    cx,cy = round(x*scale),round(y*scale)
++    # A 42-unit crop fits even a wide modifier. Ignore unrelated components.
++    radius = round(21*scale)
++    crop = page[cy-radius:cy+radius+1,cx-radius:cx+radius+1]
++    paths,_ = cv2.findContours((crop>140).astype('uint8'),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
++    outline = max(paths,key=cv2.contourArea)
++    x,y,w,h = cv2.boundingRect(outline)
++    if not (68<h<88 and 55<w<132):
++        raise ValueError(f'Unexpected icon bounds {w} x {h}')
++    mask = np.zeros_like(crop)
++    cv2.drawContours(mask,[outline],0,255,cv2.FILLED)
++    interior = cv2.erode(mask,np.ones((3,3),'uint8'))>0
++    origin = np.array([x,y])
++    layers = [contours((crop<100)&interior,origin,h)]
++    if mouse:
++        layers = [contours(mask>0,origin,h),contours((crop<213)&interior,origin,h),layers[0]]
++    return [round(w*40/h),layers]
++
++def main():
++    cli=argparse.ArgumentParser(description=__doc__)
++    cli.add_argument('manual',type=Path)
++    cli.add_argument('output',type=Path)
++    args=cli.parse_args()
++    images={}
++    result={}
++    with pymupdf.open(args.manual) as book:
++        for name,(index,x,y) in SAMPLES.items():
++            if index not in images:
++                entry=book[index].get_images()[0][0]
++                images[index]=np.asarray(Image.open(io.BytesIO(book.extract_image(entry)['image'])).convert('L'))
++            result[name]=trace(images[index],x,y,name in ('MOUSE','RMB','LMB'))
++    args.output.write_text(json.dumps(result,separators=(',',':'))+'\n')
++if __name__=='__main__':
++    main()

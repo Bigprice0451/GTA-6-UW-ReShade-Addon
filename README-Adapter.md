@@ -20,6 +20,12 @@ The build cache includes the selected commit and patch digest. An incompatible r
 
 The add-on reads properties on ReShade's effect-runtime HWND. A camera provider advertises CoolFox.NativeWide.1 and CoolFox.CameraMode.1. Handle the registered CoolFox.CameraAspect.1 window message with WPARAM 1 for standard or 2 for wide, then publish the actual applied mode. The renderer owns projection, scene size, cinematic matte and the separate HUD composite. Initialize these for the recognized title before creating display buffers.
 
+The 1.4 adapter adds modes 3 (2560 × 1080) and 4 (1920 × 810). Publish the highest supported mode in `CoolFox.DisplayModes.1`. The resolution table in `lifecycle.rs` specifies the scene size, separate 16:9 HUD and tiled display pool. `graphics_profiles.rs` commits the title settings, rebuilds its display planes through the stock single-plane transition and requests the native frame-boundary graphics refresh. That last step also resets Scaleform viewports. `host.rs` reports the D3D12 texture dimensions as `CoolFox.SceneW.1`, `SceneH`, `HudW`, `HudH`, `OutputW` and `OutputH` under the same naming convention. The add-on reads its internal-render telemetry only on the recognized title image.
+
+The window-mode provider advertises `CoolFox.WindowModes.1`. A `WindowWanted` value of 1 selects borderless and 2 requests exclusive. The rendering thread pauses presentation for the change, then the window thread calls DXGI. The renderer resizes the swap-chain buffers before resuming. `WindowApplied` holds the DXGI readback (1 borderless, 2 exclusive, 3 declined). The focus checkbox sets `FocusWanted` only while the overlay is closed. The window thread owns clipping, cursor visibility and the temporary topmost style. It releases them on deactivation or teardown. All these properties use the `CoolFox.<name>.1` form. If a fork lacks these capabilities its options stay disabled.
+
+In `ReShade.ini`, the `[CoolFoxDisplay]` section stores `ResolutionHeight` (1440, 1080 or 810), `Ultrawide`, `ExclusiveFullscreen`, `KeepFocused` and `GraphicsProfile` (1 Series S by default, 2 Series X, 3 PS5 Pro). Existing preferences take priority. The separate boot console remains Series X for this title's native ultrawide adapter. To verify a port, exercise the three resolutions and compare the printed texture sizes as well as the camera, then reopen the game and verify the saved resolution.
+
 The automatic input provider advertises CoolFox.AutoInput.1 only for the recognized title. CoolFox.PcPad.1 accepts 4 for automatic, 3 for suspended and zero for stock. Old add-ons can still request their historical modes 1 and 2. The host publishes CoolFox.ActiveContext.1 as 1 for menus, 2 for on foot, 3 for a driver, 4 for a boat and 5 when both actions are enabled. In that shared context both accelerator and brake key pairs work. A zero means that readback is pending. The add-on displays the current context. It saves the PC input checkbox, camera choice and pinned telemetry through the ReShade configuration API.
 
 ## PC input reference
@@ -36,7 +42,14 @@ References include the [Rockstar RDR2 PC manual](https://media-rockstargames-com
 
 For custom add-on directories set VICTORY_GTA6_ADDON=1 before starting the host. The default layout is discovered next to the renderer. The native provider advertises CoolFox.NativePrompts.1. The shader fallback switches off on that host. CoolFox.PcKeysEnabled.1 holds the saved checkbox while overlay input is suspended. CoolFox.PromptMovie.1 means that the title loaded the supported movie and called a registered Boolean method. The GamePad methods expose the current context in three bits. Each button sprite refreshes its art on a context change. The title owns the layout, language, visibility and placement of each prompt. The provider changes the icon face inside that layout.
 
-The handler in crates/victory-hle/src/modules/title_prompts.rs accepts only the exact original library and validates the reconstructed bytes before publishing them. To rebuild after editing the key captions, run the following from crates/victory-hle/src/modules/title_prompts. The script reads the supported title archive, builds the replacement ActionScript with JPEXS 26.4.0 and emits icons.delta. The fork build embeds that delta. Keep generate_keys.py in sync with gameinput/pc_controls.rs.
+The handler in crates/victory-hle/src/modules/title_prompts.rs accepts only the exact original library and validates the reconstructed bytes before publishing them. To rebuild after editing the key captions, run the following from crates/victory-hle/src/modules/title_prompts. The script reads the supported title archive, builds the replacement ActionScript with JPEXS 26.4.0 and emits icons.delta. The fork build embeds that delta. Keep generate_keys.py in sync with gameinput/pc_controls.rs. The file rdr2-glyphs.json contains normalized vector contours of functional key and mouse symbols. To regenerate those contours, run the following in the same directory with the English RDR2 PC manual linked above. K and numpad 2 are companion shapes. Groups reuse the individual keys. The 38 sprites redraw only when input context changes.
+
+~~~powershell
+python -m pip install PyMuPDF Pillow numpy opencv-python
+python trace_rdr2.py RDR2-PC-MANUAL-EN.pdf rdr2-glyphs.json
+~~~
+
+A host publishing CoolFox.PanelHud.1 keeps a 2560 × 1440 HUD and 3440 × 1440 output in all three scene modes. The scene and HUD use two tiled RGBA8 surfaces each. Count 128 × 128 tiles per surface and round the combined bytes up to a whole MiB for the guest. The three reservations are 71, 53 and 44 MiB.
 
 ~~~powershell
 python build_icons.py "E:\game\data.rpf" "E:\tools\ffdec.jar" --java "E:\jdk\bin\java.exe"

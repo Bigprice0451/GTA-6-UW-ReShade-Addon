@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][int]$ProcessId,[switch]$ExerciseSwitches,[switch]$E
 $ErrorActionPreference='Stop'
 $game=Get-Process -Id $ProcessId -ErrorAction Stop
 $window=$game.MainWindowHandle
-if (!$window) { throw 'Wait for the VIctory presentation window to open.' }
+if ($window.ToInt64() -eq 0) { throw 'Wait for the VIctory presentation window to open.' }
 $modules=@($game.Modules)
 if (!($modules | Where-Object ModuleName -ieq 'CoolFoxControls.addon64')) { throw 'The release add-on is not loaded in the selected process.' }
 if (!('VictoryWide.Window' -as [type])) {
@@ -39,11 +39,25 @@ if ($flags -ge 0) {
 $context = Read-Mode 'ActiveContext'
 if ($pad -eq 4) { Write-Output "Automatic input context $context (1 menu, 2 on foot, 3 driver, 4 boat, 5 shared vehicle, 0 awaiting readback)." }
 if ($ExerciseSwitches) {
-    if ((Read-Mode 'AutoInput') -ne 1 -or (Read-Mode 'NativeWide') -ne 1 -or $view -notin 1,2) { throw 'Exercising both switches requires native camera and automatic-input providers.' }
+    if ((Read-Mode 'AutoInput') -ne 1 -or (Read-Mode 'NativeWide') -ne 1 -or $view -notin 1,2,3,4) { throw 'Exercising both switches requires native camera and automatic-input providers.' }
     if ($pad -notin 0,4 -or (Read-Mode 'ReShadeOpen')) { throw 'Close the ReShade overlay before exercising the switches.' }
     try {
-        foreach ($mode in 1,2) {
+        $modes = @(1,2)
+        if ((Read-Mode DisplayModes) -ge 4) { $modes = @(1,3,4,2) }
+        foreach ($mode in $modes) {
             Request-Mode CameraMode DisplayRequest $mode $mode
+            if ($modes.Count -gt 2) {
+                $size = @(@(3440,1440),@(3440,1440),@(2560,1080),@(1920,810))[$mode-1]
+                $panelHud = (Read-Mode PanelHud) -eq 1
+                $output = if ($panelHud) { @(3440,1440) } else { $size }
+                $hudHeight = if ($panelHud) { 1440 } else { $size[1] }
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                while ((Read-Mode OutputW) -ne $output[0] -or (Read-Mode OutputH) -ne $output[1] -or (Read-Mode SceneW) -ne $size[0] -or (Read-Mode SceneH) -ne $size[1] -or (Read-Mode HudW) -ne [int]($hudHeight*16/9) -or (Read-Mode HudH) -ne $hudHeight) {
+                    if ($game.HasExited -or $clock.Elapsed.TotalSeconds -ge 10) { throw "Presentation did not reach $($size -join 'x')." }
+                    Start-Sleep -Milliseconds 80
+                }
+                Write-Output "Mode $mode. Scene $((Read-Mode SceneW))x$((Read-Mode SceneH)), HUD $((Read-Mode HudW))x$((Read-Mode HudH)), output $($output -join 'x')."
+            }
             if ((Read-Mode PcPad) -ne $pad) { throw 'Camera change also changed input.' }
         }
         foreach ($mode in 0,4) {
@@ -55,7 +69,7 @@ if ($ExerciseSwitches) {
         try { Request-Mode CameraMode DisplayRequest $view $view }
         finally { $restore = if ($pad -eq 0) { 1 } else { 2 }; Request-Mode PcPad LayoutRequest $restore $pad }
     }
-    Write-Output 'The host acknowledged both camera modes and stock and automatic PC input independently. Original modes restored.'
+    Write-Output 'The host acknowledged the supported display modes and stock and automatic PC input independently. Original modes restored.'
 }
 
 

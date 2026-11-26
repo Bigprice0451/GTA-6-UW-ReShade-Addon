@@ -53,15 +53,23 @@ int main(int argc, char **argv) {
             SetPropW(hwnd, L"CoolFox.AutoInput.1", reinterpret_cast<HANDLE>(1));
             SetPropW(hwnd, L"CoolFox.NativeWide.1", reinterpret_cast<HANDLE>(1));
             SetPropW(hwnd, L"CoolFox.CameraMode.1", reinterpret_cast<HANDLE>(2));
+            SetPropW(hwnd, L"CoolFox.WindowModes.1", reinterpret_cast<HANDLE>(1));
+            SetPropW(hwnd, L"CoolFox.DisplayModes.1", reinterpret_cast<HANDLE>(4));
+            SetPropW(hwnd, L"CoolFox.GraphicsProfiles.1", reinterpret_cast<HANDLE>(1));
             reshade::update_and_present_effect_runtime(runtime);
             if (save) {
-                SetPropW(hwnd, L"CoolFox.DisplayRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)));
+                SetPropW(hwnd, L"CoolFox.WindowRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)));
+                SetPropW(hwnd, L"CoolFox.FocusRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)));
+                SetPropW(hwnd, L"CoolFox.DisplayRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 4 : 1)));
                 SetPropW(hwnd, L"CoolFox.LayoutRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 3)));
                 reshade::update_and_present_effect_runtime(runtime);
                 if (!state) {
                     SetPropW(hwnd, L"CoolFox.LayoutRequest.1", reinterpret_cast<HANDLE>(1));
                     reshade::update_and_present_effect_runtime(runtime);
                 }
+                SetPropW(hwnd, L"CoolFox.QualityRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 3 : 1)));
+                Sleep(550);
+                reshade::update_and_present_effect_runtime(runtime);
                 reshade::set_config_value(runtime, "CoolFoxTelemetry", "Pinned", state);
             } else {
                 const auto saved = [&](const char *section, const char *key, bool expected) {
@@ -72,9 +80,16 @@ int main(int argc, char **argv) {
                 saved("CoolFoxPcControls", "Enabled", state);
 
                 saved("CoolFoxTelemetry", "Pinned", state);
+                saved("CoolFoxDisplay", "ExclusiveFullscreen", state);
+                saved("CoolFoxDisplay", "KeepFocused", state);
+                int height = 0, quality = 0;
+                require(reshade::get_config_value(runtime, "CoolFoxDisplay", "ResolutionHeight", height)
+                        && height == (state ? 810 : 1440), "restored resolution");
+                require(reshade::get_config_value(runtime, "CoolFoxDisplay", "GraphicsProfile", quality)
+                        && quality == (state ? 3 : 1), "restored quality");
                 expect(state ? 4 : 0);
                 require(GetPropW(hwnd, L"CoolFox.RequestedCamera.1") ==
-                        reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)), "restored camera request");
+                        reinterpret_cast<HANDLE>(uintptr_t(state ? 4 : 1)), "restored camera request");
             }
             reshade::destroy_effect_runtime(runtime);
             DestroyWindow(hwnd);

@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import zipfile
 from tempfile import TemporaryDirectory
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 KIT = Path(__file__).resolve().parent
 RUNTIME_SHA256 = "0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7"
 parser = argparse.ArgumentParser(description=__doc__)
@@ -31,7 +32,7 @@ def export_adapter(repo, port):
                   "crates/victory-hle/src/modules/mod.rs","crates/victory-hle/src/modules/dstorage.rs"])
     module="crates/victory-hle/src/modules/"
     added=[module+name for name in ("gameinput/pc_controls.rs","graphics_profiles.rs","title_prompts.rs",
-        "title_prompts/build_icons.py","title_prompts/delta.py","title_prompts/generate_keys.py","title_prompts/icons.delta")]
+        "title_prompts/build_icons.py","title_prompts/delta.py","title_prompts/generate_keys.py","title_prompts/icons.delta","title_prompts/rdr2-glyphs.json","title_prompts/trace_rdr2.py")]
     def git(*cmd):
         return subprocess.check_output(["git","-C",repo,*cmd])
     patch = git("diff","--binary","--full-index","HEAD","--",*files)
@@ -76,6 +77,7 @@ with TemporaryDirectory(dir=out) as temp:
             shutil.copyfile(source,notices/fname)
         (notices/"Credits.txt").write_text(
             "GTA 6 UW ReShade Mod Addon, shader and adapter: GPL-3.0-or-later. VIctory and Cool Fox contributors.\n"
+            "Key and mouse symbol designs referenced from the Red Dead Redemption 2 PC manual by Rockstar Games.\n"
             "ReShade by Patrick Mours and contributors: BSD 3-Clause. https://reshade.me/\n"
             "See ReShade's About tab for its bundled library notices. Dear ImGui by Omar Cornut and contributors.\n",
             encoding="ascii")
@@ -90,6 +92,15 @@ with TemporaryDirectory(dir=out) as temp:
         shutil.copytree(KIT/"Porting",dev/"Porting")
     releases = [archive(main,f"GTA-6-UW-ReShade-Addon-{VERSION}-x64.7z"),
                 archive(dev,f"GTA-6-UW-ReShade-Developer-Kit-{VERSION}.7z")]
+    nexus = Path(temp)/f"GTA-6-UW-ReShade-Addon-{VERSION}-x64-Nexus.zip"
+    with zipfile.ZipFile(nexus, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for item in sorted(main.rglob("*")):
+            if item.is_file():
+                package.write(item, item.relative_to(main).as_posix())
+    with zipfile.ZipFile(nexus) as package:
+        if package.testzip() is not None:
+            raise ValueError("Nexus ZIP failed its integrity check")
+    releases.append(nexus)
     for file in releases:
         os.replace(file,out/file.name)
         print(out/file.name, digest(out/file.name))

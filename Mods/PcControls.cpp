@@ -21,10 +21,26 @@ static bool wide_enabled(effect_runtime *runtime) {
     return enabled;
 }
 
+// Modes 1 and 2 are supported by the original camera bridge. Later hosts
+// advertise their highest mode so an older fork can still load the same INI.
+struct DisplaySize { int width, height; };
+static constexpr DisplaySize sizes[] = {{0,0}, {3440,1440}, {3440,1440}, {2560,1080}, {1920,810}};
+static int max_display_mode(HWND hwnd) {
+    const auto maximum = reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"CoolFox.DisplayModes.1"));
+    return maximum >= 4 ? 4 : maximum == 3 ? 3 : 2;
+}
+static int display_mode(effect_runtime *runtime) {
+    if (!wide_enabled(runtime)) return 1;
+    int height = 1440;
+    reshade::get_config_value(runtime, "CoolFoxDisplay", "ResolutionHeight", height);
+    const int mode = height == 810 ? 4 : height == 1080 ? 3 : 2;
+    return mode <= max_display_mode(window(runtime)) ? mode : 2;
+}
+
 static void apply_display(effect_runtime *runtime) {
     const HWND hwnd = window(runtime);
     if (!GetPropW(hwnd, L"CoolFox.NativeWide.1")) return;
-    const uintptr_t mode = wide_enabled(runtime) ? 2 : 1;
+    const uintptr_t mode = display_mode(runtime);
     const auto applied = reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"CoolFox.CameraMode.1"));
     if (!applied) return;
     const auto requested = reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"CoolFox.RequestedCamera.1"));
@@ -36,8 +52,10 @@ static void apply_display(effect_runtime *runtime) {
         reshade::log::message(reshade::log::level::error, "Could not apply the native camera aspect.");
 }
 
-static void set_display(effect_runtime *runtime, bool enabled) {
-    reshade::set_config_value(runtime, "CoolFoxDisplay", "Ultrawide", enabled);
+static void set_display(effect_runtime *runtime, int mode) {
+    if (mode < 1 || mode > max_display_mode(window(runtime))) return;
+    reshade::set_config_value(runtime, "CoolFoxDisplay", "ResolutionHeight", sizes[mode].height);
+    reshade::set_config_value(runtime, "CoolFoxDisplay", "Ultrawide", mode != 1);
     apply_display(runtime);
 }
 
@@ -63,11 +81,11 @@ static bool mouse_available(HWND hwnd) {
     return RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
 }
 
-// 0 keeps the title's boot defaults until the user picks a preset.
+// New installations use Series S. Saved user selections take priority.
 static int quality_setting(effect_runtime *runtime) {
-    int profile=0;
+    int profile=1;
     reshade::get_config_value(runtime,"CoolFoxDisplay","GraphicsProfile",profile);
-    return profile>=1 && profile<=3 ? profile : 0;
+    return profile>=1 && profile<=3 ? profile : 1;
 }
 static void request_quality(effect_runtime *runtime, int profile) {
     const HWND hwnd=window(runtime);
@@ -80,8 +98,21 @@ static void choose_quality(effect_runtime *runtime,int profile) {
     reshade::set_config_value(runtime,"CoolFoxDisplay","GraphicsProfile",profile);
     request_quality(runtime,profile);
 }
+static void apply_window(effect_runtime *runtime, bool overlay) {
+    HWND hwnd = window(runtime);
+    if (!GetPropW(hwnd,L"CoolFox.WindowModes.1")) return;
+    bool exclusive = false, focus = false;
+    reshade::get_config_value(runtime,"CoolFoxDisplay","ExclusiveFullscreen",exclusive);
+    reshade::get_config_value(runtime,"CoolFoxDisplay","KeepFocused",focus);
+    SetPropW(hwnd,L"CoolFox.WindowWanted.1",reinterpret_cast<HANDLE>(uintptr_t(exclusive ? 2 : 1)));
+    if (focus && !overlay) SetPropW(hwnd,L"CoolFox.FocusWanted.1",reinterpret_cast<HANDLE>(1));
+    else RemovePropW(hwnd,L"CoolFox.FocusWanted.1");
+    static const UINT message = RegisterWindowMessageW(L"CoolFox.FocusControl.1");
+    if (message) PostMessageW(hwnd,message,0,0);
+}
 static void apply(effect_runtime *runtime) {
     apply_display(runtime);
+    apply_window(runtime,GetPropW(window(runtime),menu_open) != nullptr);
     const auto hwnd = window(runtime);
     const bool has_input = GetPropW(hwnd, capability) != nullptr;
     const bool enabled = has_input && read_option(runtime, "Enabled");
@@ -147,6 +178,9 @@ static void initialize(effect_runtime *runtime) {
 }
 
 static void destroy(effect_runtime *runtime) {
+    RemovePropW(window(runtime),L"CoolFox.FocusWanted.1");
+    if (GetPropW(window(runtime),L"CoolFox.WindowModes.1"))
+        PostMessageW(window(runtime),RegisterWindowMessageW(L"CoolFox.FocusControl.1"),0,0);
     RemovePropW(window(runtime),L"CoolFox.SentQuality.1");
     RemovePropW(window(runtime),L"CoolFox.PcKeysEnabled.1");
     runtime->destroy_private_data<Telemetry>();
@@ -177,7 +211,7 @@ static void draw(effect_runtime *runtime) {
         if (ImGui::TreeNode("Show all issues")) {
             static const char *issues[] = {
                 "This host has no PC input provider.", "This host has no native camera provider.",
-                "Waiting for the host to apply the camera change.", "The output differs from 3440 x 1440.",
+                "Waiting for the host to apply the camera change.", "The output differs from the selected resolution.",
                 "The title camera or HUD differs from the requested profile.",
                 "Waiting for the active prompt provider.", "The applied input layout differs from the request."
             };
@@ -187,14 +221,48 @@ static void draw(effect_runtime *runtime) {
         }
     }
     if (ImGui::CollapsingHeader("Camera and HUD", ImGuiTreeNodeFlags_DefaultOpen)) {
-        bool requested = wide_enabled(runtime);
-        ImGui::BeginDisabled(!camera);
-        if (ImGui::Checkbox("3440 x 1440 ultrawide", &requested)) set_display(runtime, requested);
-        ImGui::EndDisabled();
+        static const char *labels[] = {"3440 x 1440", "2560 x 1080", "1920 x 810"};
+        const int selected = display_mode(runtime);
+        for (int mode = 2; mode <= 4; ++mode) {
+            bool checked = selected == mode;
+            ImGui::BeginDisabled(!camera || mode > max_display_mode(hwnd));
+            if (ImGui::Checkbox(labels[mode - 2], &checked))
+                set_display(runtime, checked ? mode : (mode == 2 ? 1 : 2));
+            ImGui::EndDisabled();
+        }
         if (camera) {
-            const bool wide = reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"CoolFox.CameraMode.1")) == 2;
-            ImGui::TextWrapped("Applied view: %s. HUD: centered 16:9.", wide ? "2.39:1" : "16:9");
+            if (max_display_mode(hwnd) < 4) ImGui::TextDisabled("Lower resolutions require the updated VIctory adapter.");
+            if (const auto *t = runtime->get_private_data<Telemetry>(); t && t->sceneWidth > 0) {
+                ImGui::Text("Scene plane  %d x %d    |    Output  %u x %u", t->sceneWidth, t->sceneHeight, t->width, t->height);
+                if (t->sceneWidth != sizes[selected].width || t->sceneHeight != sizes[selected].height)
+                    ImGui::TextWrapped("Waiting for the renderer to apply the selected plane size.");
+            }
         } else ImGui::TextWrapped("A compatible Series X camera provider enables this setting.");
+    }
+    if (ImGui::CollapsingHeader("Window",ImGuiTreeNodeFlags_DefaultOpen)) {
+        const bool supported = GetPropW(hwnd,L"CoolFox.WindowModes.1") != nullptr;
+        bool exclusive = false, focus = false;
+        reshade::get_config_value(runtime,"CoolFoxDisplay","ExclusiveFullscreen",exclusive);
+        reshade::get_config_value(runtime,"CoolFoxDisplay","KeepFocused",focus);
+        ImGui::BeginDisabled(!supported);
+        const bool select_borderless = ImGui::RadioButton("Borderless fullscreen",!exclusive);
+        const bool select_exclusive = ImGui::RadioButton("Exclusive fullscreen",exclusive);
+        if (select_borderless || select_exclusive) {
+            reshade::set_config_value(runtime,"CoolFoxDisplay","ExclusiveFullscreen",select_exclusive);
+            apply_window(runtime,true);
+        }
+        if (ImGui::Checkbox("Keep game focused",&focus)) {
+            reshade::set_config_value(runtime,"CoolFoxDisplay","KeepFocused",focus);
+            apply_window(runtime,true);
+        }
+        ImGui::EndDisabled();
+        if (!supported) ImGui::TextDisabled("Install the current window-mode adapter for this host.");
+        else {
+            const auto applied = reinterpret_cast<uintptr_t>(GetPropW(hwnd,L"CoolFox.WindowApplied.1"));
+            ImGui::TextWrapped(applied == 3 ? "DXGI declined the switch. Reselect the mode after returning to the game." :
+                applied == 2 ? "DXGI exclusive fullscreen is active." : "Borderless fullscreen is active.");
+            if (focus) ImGui::TextDisabled("The cursor releases in ReShade and when you switch apps.");
+        }
     }
     if (ImGui::CollapsingHeader("Graphics quality",ImGuiTreeNodeFlags_DefaultOpen)) {
         static const char *names[]={"Series S", "Series X", "PS5 Pro settings"};
@@ -276,13 +344,23 @@ static void presented(effect_runtime *runtime) {
     const bool has_camera = GetPropW(hwnd, L"CoolFox.NativeWide.1") && GetPropW(hwnd, L"CoolFox.CameraMode.1");
     if (auto *telemetry=runtime->get_private_data<Telemetry>()) {
         // Forks can initialize their window providers after ReShade creates its swap chain.
-        const unsigned providers = unsigned(has_input) | (unsigned(has_camera) << 1) | (unsigned(GetPropW(hwnd,L"CoolFox.NativePrompts.1")!=nullptr)<<2);
+        const unsigned providers = (unsigned(max_display_mode(hwnd)) << 3) | unsigned(has_input) | (unsigned(has_camera) << 1) | (unsigned(GetPropW(hwnd,L"CoolFox.NativePrompts.1")!=nullptr)<<2);
         if (providers != telemetry->connected) {
             telemetry->connected = providers;
             apply(runtime);
         }
         const auto previous_sample=telemetry->refreshed;
         sample(runtime,*telemetry);
+        // Diagnostic requests use the same saved settings and apply path as the panel.
+        if (previous_sample != telemetry->refreshed && GetPropW(hwnd,L"CoolFox.WindowModes.1")) {
+            const auto mode = reinterpret_cast<uintptr_t>(RemovePropW(hwnd,L"CoolFox.WindowRequest.1"));
+            const auto focus = reinterpret_cast<uintptr_t>(RemovePropW(hwnd,L"CoolFox.FocusRequest.1"));
+            if (mode == 1 || mode == 2) reshade::set_config_value(runtime,"CoolFoxDisplay","ExclusiveFullscreen",mode == 2);
+            if (focus == 1 || focus == 2) reshade::set_config_value(runtime,"CoolFoxDisplay","KeepFocused",focus == 2);
+            if (mode || focus || GetPropW(hwnd,L"CoolFox.FocusWanted.1")) apply_window(runtime,GetPropW(hwnd,menu_open) != nullptr);
+        }
+        if (previous_sample != telemetry->refreshed && has_camera && telemetry->mode != display_mode(runtime))
+            apply_display(runtime);
         if (previous_sample!=telemetry->refreshed && GetPropW(hwnd,L"CoolFox.GraphicsProfiles.1")) {
             static const UINT message=RegisterWindowMessageW(L"CoolFox.GraphicsProfile.1");
             if(message && GetPropW(hwnd,L"CoolFox.SentQuality.1")) PostMessageW(hwnd,message,0,0);
@@ -301,7 +379,8 @@ static void presented(effect_runtime *runtime) {
     }
     if (has_camera) {
         const auto request = reinterpret_cast<uintptr_t>(RemovePropW(hwnd, L"CoolFox.DisplayRequest.1"));
-        if (request == 1 || request == 2) set_display(runtime, request == 2);
+        if (request >= 1 && request <= static_cast<uintptr_t>(max_display_mode(hwnd)))
+            set_display(runtime, static_cast<int>(request));
     }
     if (!has_input) return;
     // Legacy external foot/driver requests both enable automatic controls.
