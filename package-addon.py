@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 KIT = Path(__file__).resolve().parent
 RUNTIME_SHA256 = "0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7"
 parser = argparse.ArgumentParser(description=__doc__)
@@ -64,7 +64,6 @@ with TemporaryDirectory(dir=out) as temp:
     (main/"Optional-Runtime").mkdir(parents=True)
     (dev/"Mods").mkdir(parents=True)
     shutil.copy2(mods/"CoolFoxControls.addon64",main)
-    shutil.copy2(mods/"CoolFoxPcPrompts.fx",main)
     shutil.copy2(runtime,main/"Optional-Runtime/dxgi.dll")
     shutil.copy2(KIT/"README-Addon.md",main/"README.md")
     for path in (main,dev):
