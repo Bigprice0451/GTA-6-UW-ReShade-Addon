@@ -1,0 +1,3 @@
+GTA 6 UW ReShade Mod Addon, shader and adapter: GPL-3.0-or-later. VIctory and Cool Fox contributors.
+ReShade by Patrick Mours and contributors: BSD 3-Clause. https://reshade.me/
+See ReShade's About tab for its bundled library notices. Dear ImGui by Omar Cornut and contributors.
