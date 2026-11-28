@@ -2,6 +2,12 @@
 
 The main mod archive installs directly into ReShade. This kit contains the add-on source and an optional VIctory source adapter. It requires no mod launcher.
 
+## NVIDIA adapter in 1.6.0
+
+The default patch targets VIctory-NVIDIA v2026.11.28.03, commit f4608f0c5d139e0da4f9a47ecfd4be833d264a39. In the patched checkout, see `docs/managed-reshade-player.md` for the menu, input, fullscreen, DLSS and build details. The wheel uses client-height-scaled card rectangles in `gameinput/pc_controls/pointer.rs`. Ten input tests passed, including resolution scaling, the tutorial menu bank and click timing. Equipping an item with this revision has not been verified in the game.
+
+The original 1.4 adapter remains available with `-PortDir .\Porting` for earlier forks. The 1.6 wheel needs the NVIDIA adapter or a port of it.
+
 ## Build a fork
 
 Run the following in PowerShell from this kit. Use a trusted local checkout or an HTTPS Git URL.
@@ -9,10 +15,10 @@ Run the following in PowerShell from this kit. Use a trusted local checkout or a
 ~~~powershell
 .\Build-Fork.ps1 -Repo 'E:\src\my-victory' -CheckOnly
 .\Build-Fork.ps1 -Repo 'E:\src\my-victory'
-.\Build-Fork.ps1 -Repo 'https://github.com/avatarmanz/VIctory-7900XTX.git' -Revision '2de998014dc85ad68cd6422a250400c7084ace57'
+.\Build-Fork.ps1 -Repo 'https://github.com/trustno1-coder/VIctory-NVIDIA.git' -Revision 'v2026.11.28.03'
 ~~~
 
-The helper uses Git, the fork's Rust toolchain, MSVC and the Windows SDK. It works in a separate checkout, applies Porting/victory-wide.patch and prints the resulting host path. Select that build through your fork's normal launch workflow. Install the runtime mod beside that host and select Series X. Your machine's Steam and save configuration belong to the host.
+The helper uses Git, the fork's Rust toolchain, MSVC and the Windows SDK. It works in a separate checkout, applies Porting-NVIDIA/victory-wide.patch and prints the resulting host path. Select that build through your fork's normal launch workflow. Install the runtime mod beside that host and select Series X. Your machine's Steam and save configuration belong to the host.
 
 The build cache includes the selected commit and patch digest. An incompatible renderer can need a manual port. Each adapter directory has a victory-wide.patch and base/ with the original Git blobs. Use -PortDir to select an alternate adapter. A clean source check verifies patch application. After running the title, Test-RunningFork.ps1 -ProcessId <PID> -ExerciseSwitches checks the live bridge and restores the original modes.
 
@@ -67,7 +73,7 @@ From Mods, clone https://github.com/crosire/reshade at tag v6.8.0 into reshade-s
 cl /nologo /EHsc /std:c++17 /Ireshade-sdk\include VerifyControls.cpp user32.lib d3d12.lib dxgi.lib
 ~~~
 
-Run VerifyControls.exe from a test directory containing the rebuilt add-on and ReShade64.dll from the full add-on runtime. This test creates a hidden WARP D3D12 window and exercises generic telemetry, partial providers and input suspension. Put an empty [GENERAL] section in ReShade.ini for an explicit runtime test. Run VerifyControls.exe --save 0 then VerifyControls.exe --verify 0 as separate processes, and repeat with 1 to check persistence. From the host checkout run cargo test --locked -p victory-hle --target x86_64-pc-windows-msvc --lib pc_controls::tests for the boat, driver, on-foot and menu mapping tests. For an actual port also test the camera against the same 3D shot, inspect the HUD and menu, check the automatic walking, driver and boat transitions and check prompt rendering after restarting.
+Run VerifyControls.exe from a test directory containing the rebuilt add-on and ReShade64.dll from the full add-on runtime. Create a ReShade.ini containing [GENERAL] in the test directory before loading the runtime by that name. This test creates a hidden WARP D3D12 window and exercises generic telemetry, partial providers and input suspension. Put an empty [GENERAL] section in ReShade.ini for an explicit runtime test. Run VerifyControls.exe --save 0 then VerifyControls.exe --verify 0 as separate processes, and repeat with 1 to check persistence. From the host checkout run cargo test --locked -p victory-hle --target x86_64-pc-windows-msvc --lib pc_controls::tests for the boat, driver, on-foot and menu mapping tests. For an actual port also test the camera against the same 3D shot, inspect the HUD and menu, check the automatic walking, driver and boat transitions and check prompt rendering after restarting.
 
 To package, put the official x64 full-add-on DLL at Mods/ReShade64.dll. From the kit root run python package-addon.py --mods Mods --out Releases. Python 3 and 7-Zip are required. To regenerate the bundled adapter against a Cool Fox baseline with the bridge changes in the working tree, pass --bridge-repo with that checkout. Keep published archives and the matching source kit together.
 

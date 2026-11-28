@@ -1,15 +1,17 @@
 #pragma once
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 // One sampler per swap chain. The frame path takes a timestamp and accumulates
 // two numbers. Window state, title readback and effect queries run twice a second.
 struct __declspec(uuid("D2A64C35-4146-422F-81D9-41AEBB2FA917")) Telemetry {
     using Clock = std::chrono::steady_clock;
-    Clock::time_point previous{}, refreshed{};
+    Clock::time_point previous{}, refreshed{}, next_service{};
     double total = 0, peak = 0;
     unsigned frames = 0;
     float mean = 0, worst = 0, aspect = 0;
+    char compact_metrics[96]{};
     float history[40]{};
     int count = 0, next = 0, mode = 0, pad = 0;
     uint32_t width = 0, height = 0;
@@ -21,6 +23,27 @@ struct __declspec(uuid("D2A64C35-4146-422F-81D9-41AEBB2FA917")) Telemetry {
     unsigned connected = 0;
     bool sync_prompt = true;
 };
+// Older launchers only supply the slot and use a three-launch cycle.
+static int cache_cycle_number(const wchar_t *name, int missing) {
+    wchar_t value[3]{};
+    const DWORD count = GetEnvironmentVariableW(name, value, 3);
+    if (!count) return missing;
+    if (count >= 3) return -1;
+    int number = 0;
+    for (DWORD i = 0; i < count; ++i) {
+        if (value[i] < L'0' || value[i] > L'9') return -1;
+        number = number * 10 + (value[i] - L'0');
+    }
+    return number;
+}
+static void cache_cycle_line() {
+    static const int length = cache_cycle_number(L"GTA6_CACHE_CYCLE_LENGTH", 3);
+    static const int launch = cache_cycle_number(L"GTA6_CACHE_CYCLE_LAUNCH", -1);
+    if (length < 1 || launch < 0 || launch > length) return;
+    if (!launch) { ImGui::Text("Cache 0/%d  |  First launch is free", length); return; }
+    if (launch == length) ImGui::Text("Cache %d/%d  |  Reset next launch", launch, length);
+    else ImGui::Text("Cache %d/%d  |  Reset in %d launches", launch, length, length + 1 - launch);
+}
 static bool title_value(HMODULE image, size_t offset, void *out, size_t size) {
     SIZE_T read = 0;
     return image && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const char *>(image) + offset,
@@ -60,6 +83,10 @@ static void sample(effect_runtime *runtime, Telemetry &t) {
     if(native && t.prompts && !GetPropW(hwnd,L"CoolFox.PcPrompts.1"))
         SetPropW(hwnd,L"CoolFox.PcPrompts.1",reinterpret_cast<HANDLE>(1));
     runtime->get_screenshot_width_and_height(&t.width,&t.height);
+    if (t.pinned && t.mean>0) {
+        std::snprintf(t.compact_metrics,sizeof(t.compact_metrics),"%.0f FPS   %.1f ms   %u x %u",
+            1000/t.mean,t.mean,t.width,t.height);
+    }
     // Other bridge implementations can expose the same controls with their own
     // mapping mechanism. Raw title readback is optional and version-specific.
     const auto image=GetModuleHandleW(L"victory-image-b99f876b74d4a77f.dll");
@@ -108,6 +135,7 @@ static void diagnostics(effect_runtime *runtime) {
     auto *t=runtime->get_private_data<Telemetry>();
     if (!t || !ImGui::CollapsingHeader("Live diagnostics",ImGuiTreeNodeFlags_DefaultOpen)) return;
     ImGui::TextColored(t->faults ? ImVec4(1,.78f,.4f,1) : ImVec4(.47f,.89f,.78f,1),"%s",t->health);
+    cache_cycle_line();
     if (t->mean>0) {
         ImGui::Text("%.1f FPS    %.1f ms average    %.1f ms slowest",1000/t->mean,t->mean,t->worst);
         ImGui::PlotLines("##framehistory",t->history,t->count,t->count==40?t->next:0,nullptr,0,FLT_MAX,ImVec2(-1,ImGui::GetFontSize()*2.4f));
@@ -121,10 +149,15 @@ static void diagnostics(effect_runtime *runtime) {
         !t->provider?"Unavailable":t->pad==3?"Paused for overlay":t->pad==4?context_name(reinterpret_cast<uintptr_t>(GetPropW(window(runtime),L"CoolFox.ActiveContext.1"))):"Stock");
     if(GetPropW(window(runtime),L"CoolFox.NativePrompts.1")) ImGui::Text("Title prompts  %s",t->prompts?"Active":t->pc?"Waiting":"Off");
     else ImGui::Text("Prompt shader  %s",!t->shader?"Missing":t->prompts?"Active":!t->effects?"Global effects off":"Off");
-    if (ImGui::Checkbox("Show compact telemetry in game",&t->pinned))
-        reshade::set_config_value(runtime,"CoolFoxTelemetry","Pinned",t->pinned);
 }
 static void compact_telemetry(effect_runtime *runtime) {
+    if (auto *nav=runtime->get_private_data<player_ui::Navigation>()) {
+        if (nav->docking_guard) nav->release_docking();
+        if (nav->focus_panel && nav->overlay_open) {
+            ImGui::SetWindowFocus(panel_title);
+            nav->focus_panel=false;
+        }
+    }
     auto *t=runtime->get_private_data<Telemetry>();
     if (!t || !t->pinned || t->mean<=0) return;
     const float gap=ImGui::GetFontSize();
@@ -133,7 +166,8 @@ static void compact_telemetry(effect_runtime *runtime) {
     const auto flags=ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoInputs|
         ImGuiWindowFlags_NoDocking|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing;
     if(ImGui::Begin("##VictoryWideTelemetry",nullptr,flags)) {
-        ImGui::Text("%.0f FPS   %.1f ms   %u x %u",1000/t->mean,t->mean,t->width,t->height);
+        ImGui::TextUnformatted(t->compact_metrics);
+        cache_cycle_line();
         ImGui::TextColored(t->faults?ImVec4(1,.78f,.4f,1):ImVec4(.47f,.89f,.78f,1),"%s",t->health);
     }
     ImGui::End();

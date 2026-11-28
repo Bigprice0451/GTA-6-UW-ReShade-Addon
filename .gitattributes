@@ -1,2 +1,5 @@
 Porting/base/* -text
 Porting/*.patch -text
+
+Porting-NVIDIA/base/* -text
+Porting-NVIDIA/*.patch -text

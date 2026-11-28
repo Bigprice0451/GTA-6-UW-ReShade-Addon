@@ -4,7 +4,13 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <imgui.h>
 #include <reshade.hpp>
+#include <algorithm>
+#include <cstring>
+#include <vector>
+using reshade::api::effect_runtime;
+#include "MenuNavigation.hpp"
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -44,6 +50,17 @@ int main(int argc, char **argv) {
         const auto expect = [&](uintptr_t mode) {
             require(reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"CoolFox.PcPad.1")) == mode, "incorrect live input mode");
         };
+        // Mailboxes persist until the bridge's next service tick. Pump real
+        // frames and fail if a request disappears without producing its result.
+        const auto wait_for = [&](auto ready, const char *message) {
+            const auto deadline=GetTickCount64()+1000;
+            do {
+                reshade::update_and_present_effect_runtime(runtime);
+                if (ready()) return;
+                Sleep(5);
+            } while (GetTickCount64()<deadline);
+            require(false,message);
+        };
         // Run save and verify in separate processes to exercise real INI serialization.
         if (argc == 3) {
             const bool save = std::strcmp(argv[1], "--save") == 0;
@@ -57,21 +74,30 @@ int main(int argc, char **argv) {
             SetPropW(hwnd, L"CoolFox.DisplayModes.1", reinterpret_cast<HANDLE>(4));
             SetPropW(hwnd, L"CoolFox.GraphicsProfiles.1", reinterpret_cast<HANDLE>(1));
             reshade::update_and_present_effect_runtime(runtime);
+            player_ui::Navigation nav;
+            auto order=player_ui::defaults;
+            if(state) std::rotate(order.begin(),order.begin()+2,order.end());
             if (save) {
+                nav.order=order;
+                nav.order_dirty=true;
+                nav.save_order(runtime);
+                reshade::set_config_value(runtime,"Gta6UwMenu","Section",int(state?player_ui::Performance:player_ui::Display));
                 SetPropW(hwnd, L"CoolFox.WindowRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)));
                 SetPropW(hwnd, L"CoolFox.FocusRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 1)));
                 SetPropW(hwnd, L"CoolFox.DisplayRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 4 : 1)));
                 SetPropW(hwnd, L"CoolFox.LayoutRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 2 : 3)));
-                reshade::update_and_present_effect_runtime(runtime);
+                wait_for([&] { return !GetPropW(hwnd,L"CoolFox.LayoutRequest.1"); }, "layout request consumed");
                 if (!state) {
                     SetPropW(hwnd, L"CoolFox.LayoutRequest.1", reinterpret_cast<HANDLE>(1));
-                    reshade::update_and_present_effect_runtime(runtime);
+                    wait_for([&] { return !GetPropW(hwnd,L"CoolFox.LayoutRequest.1"); }, "stock layout request consumed");
                 }
                 SetPropW(hwnd, L"CoolFox.QualityRequest.1", reinterpret_cast<HANDLE>(uintptr_t(state ? 3 : 1)));
                 Sleep(550);
                 reshade::update_and_present_effect_runtime(runtime);
                 reshade::set_config_value(runtime, "CoolFoxTelemetry", "Pinned", state);
             } else {
+                nav.load(runtime);
+                require(nav.order==order && nav.active==(state?player_ui::Performance:player_ui::Display),"section and order survived process restart");
                 const auto saved = [&](const char *section, const char *key, bool expected) {
                     bool value = !expected;
                     require(reshade::get_config_value(runtime, section, key, value) && value == expected, key);
@@ -96,6 +122,15 @@ int main(int argc, char **argv) {
             std::printf("PASS: %s preference set %d.\n", argv[1], state);
             return 0;
         }
+        player_ui::Navigation nav;
+        reshade::set_config_value(runtime,"Gta6UwMenu","Order","0012345");
+        nav.load(runtime);
+        require(nav.order==player_ui::defaults,"invalid saved order uses defaults");
+        nav.history.record(4,1,2); nav.history.record(4,2,3);
+        require(nav.history.entry.at(4)==1 && nav.history.edits.back().before==2,"per-setting reset and undo preserve distinct baselines");
+        nav.close(runtime);
+        require(nav.history.edits.empty() && nav.history.entry.empty(),"close clears transient undo");
+        require(player_ui::matches("Volumetric lighting","LIGHT"),"case-insensitive search");
         // Start as an ordinary ReShade host. Later attach each provider independently.
         const auto present = [&] { reshade::update_and_present_effect_runtime(runtime); };
         present(); Sleep(550); present();
@@ -104,7 +139,7 @@ int main(int argc, char **argv) {
         SetPropW(hwnd,L"CoolFox.NativeWide.1",reinterpret_cast<HANDLE>(1));
         SetPropW(hwnd,L"CoolFox.CameraMode.1",reinterpret_cast<HANDLE>(2));
         SetPropW(hwnd,L"CoolFox.DisplayRequest.1",reinterpret_cast<HANDLE>(1));
-        present();
+        wait_for([&] { return !GetPropW(hwnd,L"CoolFox.DisplayRequest.1"); }, "camera-only request consumed");
         require(GetPropW(hwnd,L"CoolFox.RequestedCamera.1") == reinterpret_cast<HANDLE>(1), "camera-only request");
         expect(0);
         RemovePropW(hwnd,L"CoolFox.NativeWide.1");
@@ -112,7 +147,7 @@ int main(int argc, char **argv) {
         reshade::set_config_value(runtime, "CoolFoxPcControls", "Enabled", true);
 
         SetPropW(hwnd,L"CoolFox.AutoInput.1",reinterpret_cast<HANDLE>(1));
-        present(); expect(4);
+        wait_for([&] { return GetPropW(hwnd,L"CoolFox.PcPad.1")==reinterpret_cast<HANDLE>(4); }, "late input provider detected");
         switch_menu(true); expect(3); switch_menu(false); expect(4);
 
         switch_menu(true); expect(3); switch_menu(false); expect(4);

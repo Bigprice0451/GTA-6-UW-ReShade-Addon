@@ -2,7 +2,13 @@
 
 GTA 6 UW ReShade Mod Addon is a Windows x64 ReShade add-on. Install it once per rendering host. Keep using that host's usual Steam entry, command or launcher.
 
-Download the **x64 add-on archive** from the [v1.4.0 release](https://github.com/Bigprice0451/GTA-6-UW-ReShade-Addon/releases/tag/v1.4.0). The same release includes a developer kit for adapting other VIctory forks. The native controls, prompts and graphics presets require a host built with the adapter. See the [fork build and verification guide](README-Adapter.md).
+Download the **x64 add-on archive** from the [v1.6.0 release](https://github.com/Bigprice0451/GTA-6-UW-ReShade-Addon/releases/tag/v1.6.0). The same release includes a developer kit for adapting other VIctory forks. The native controls, prompts and graphics presets require a host built with the adapter. See the [fork build and verification guide](README-Adapter.md).
+
+## Upgrading to 1.6
+
+Install the new add-on and select the matching **VIctory-NVIDIA Host 1.6.0** in your launcher. The renderer implements weapon-card selection and supplies the native prompts. The NVIDIA host archive includes installation instructions. Maintainers of other forks can build the source adapter from the Developer Kit.
+
+In the managed NVIDIA player, F1 and Home open the same ReShade settings. The panel includes live DLSS Quality, Balanced and Performance settings and DLSS Frame Generation. Fine graphics options that require a restart are labeled in the panel. For Steam with RTSS and ReShade, select **Borderless fullscreen**. Exclusive fullscreen reproduced a freeze when switching focus.
 
 ## Install
 
@@ -26,7 +32,7 @@ Frame timing and output size work through the ReShade runtime. A host can supply
 
 **Ultrawide camera** uses the host's native camera and compositor for GTA VI Xbox 1.0.2.1. Choose the host's **Series X** profile and a 3440 x 1440 desktop. The current source adapter automatically detects an add-on and dxgi.dll beside the renderer. Older bridged builds or custom ReShade search paths can use COOLFOX_NATIVE_DISPLAY=3440x1440 and VICTORY_DISPLAY_MODE=3440x1440 in their normal launch environment. Launch the renderer with a visible game window. A fork using a separate fallback presentation window can report telemetry only. The live switch changes the native camera aspect between 1.7778 and 2.3889 while preserving a centered, undistorted HUD.
 
-**Keyboard and mouse** is one checkbox for the whole game. The host reads the title's active actions and selects menu, walking, driver or boat controls. Open **Key bindings** to see the current keys. On foot, WASD moves, Shift sprints, Space jumps and R reloads. In the driver seat, W/S accelerates and brakes. In a boat, either Shift key opens the throttle, either Ctrl key brakes and A/D steer. RMB aims and LMB fires. English player selection uses Enter, Space and F for A, X and Y. On the current host adapter, the title’s shared button library draws the physical key for each of its 38 symbols in menu, walking, driving, boat and shared-vehicle contexts. The 1.4 adapter draws vector keycaps, arrows and mouse buttons traced from the RDR2 PC manual. Key combinations follow the active GTA VI bindings. Turning PC controls off restores the controller art, including on a menu that is already open. Older automatic-input hosts without the native prompt provider can optionally copy **Mods/CoolFoxPcPrompts.fx** from the developer kit into a ReShade effect search path for English player-selection prompts. A baked image, video or literal controller label has no shared symbol for the adapter to replace.
+**PC controls and the weapon wheel.** Enable keyboard and mouse under Controls. Hold Tab, point at a weapon or item card and left-click while Tab is still down. Q switches between Weapons and Items. Releasing Tab also selects the highlighted card. The binocular tutorial uses a left-mouse prompt while the wheel is open. Outside the wheel, the Controls tab lists the bindings for the current layout. In a boat, Shift applies throttle and Ctrl brakes.
 
 **Graphics quality** defaults to Series S on a new installation. Series X and PS5 Pro settings are also available. Your saved choice overrides the default. Open **Graphics quality → Live preset** while playing. The host applies 39 graphics, AI, population and physics fields, compares the values in the title and checks the renderer’s BVH quality. The Xbox boot identity, output size and HUD are independent. The PS5 Pro selection requests high RT directional/local shadows and Ultra BVH. The panel reports whether the host can compile the complete ray-tracing builder. A missing stage limits actual RT rendering. The saved preset is applied once the title settings are ready on the next launch.
 

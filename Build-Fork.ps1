@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Repo,
     [string]$Revision='HEAD',
     [switch]$CheckOnly,
-    [string]$PortDir=(Join-Path $PSScriptRoot 'Porting'),
+    [string]$PortDir=(Join-Path $PSScriptRoot 'Porting-NVIDIA'),
     [string]$BuildRoot=(Join-Path $env:LOCALAPPDATA 'VIctory Wide\forks')
 )
 $ErrorActionPreference='Stop'
@@ -76,7 +76,7 @@ try {
                 & git -C $tree apply --3way --whitespace=nowarn $bridge
                 if ($LASTEXITCODE) {
                     if (!(Run-Git $tree @('ls-files','-u'))) { [IO.File]::Delete($ready) }
-                    throw "This revision needs a manual bridge port. See Porting/README.md. Isolated checkout: $tree"
+                    throw "This revision needs a manual bridge port. See README-Adapter.md. Isolated checkout: $tree"
                 }
             }
         }
@@ -85,7 +85,8 @@ try {
     if ($CheckOnly) { Write-Output "Source check passed in $tree. The engine still needs a build and runtime test."; return }
     Push-Location -LiteralPath $tree
     try {
-        & cargo build --locked --release -p victory --target x86_64-pc-windows-msvc --target-dir $build -j 3
+        $features = if (Test-Path -LiteralPath (Join-Path $tree 'crates/victory-gpu/src/host/menu/shared.rs')) { @('--features','diagnostics') } else { @() }
+        & cargo build @features --locked --release -p victory --target x86_64-pc-windows-msvc --target-dir $build -j 3
         if ($LASTEXITCODE) { throw "Build failed. The current host selection is unchanged. Checkout: $tree" }
     } finally { Pop-Location }
     Write-Output $exe
